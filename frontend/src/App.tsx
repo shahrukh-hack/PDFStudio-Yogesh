@@ -3,7 +3,6 @@ import {
   BoxSelect,
   Download,
   FilePlus,
-  FileText,
   FileUp,
   FolderOpen,
   Hand,
@@ -356,7 +355,9 @@ export const App: React.FC = () => {
       {/* Top Multi-Document Tab Bar */}
       <header className="tabs-bar">
         <div className="brand-pill">
-          <FileText size={16} /> PDF Studio
+          <img src="/logo.png" alt="Yogesh's PDF Studio" className="brand-logo-img" />
+          <span className="brand-name">Yogesh's PDF Studio</span>
+          <span className="pro-badge">PRO</span>
         </div>
 
         {docs.map((doc) => (
@@ -389,208 +390,242 @@ export const App: React.FC = () => {
         </button>
       </header>
 
-      {/* PDF-XChange-Style Ribbon Toolbar */}
+      {/* PDF-XChange Pro-Style Labeled Ribbon Toolbar */}
       <div className="ribbon">
         {/* File Group */}
-        <div className="ribbon-group">
-          <button className="btn primary" onClick={() => openInputRef.current?.click()}>
-            <FolderOpen size={14} /> Open
-          </button>
-          <button className="btn" onClick={handleCreateBlank} title="New blank PDF">
-            <FilePlus size={14} /> New
-          </button>
-          <button
-            className="btn"
-            disabled={!activeDoc}
-            onClick={() => activeDoc && window.open(downloadUrl(activeDoc.doc_id, false), "_blank")}
-            title="Save / Download edited PDF"
-          >
-            <Download size={14} /> Save
-          </button>
-          <button
-            className="btn"
-            disabled={!activeDoc}
-            onClick={() => activeDoc && window.open(downloadUrl(activeDoc.doc_id, true), "_blank")}
-            title="Save compressed & cleaned PDF"
-          >
-            <Minimize2 size={14} /> Compress
-          </button>
+        <div className="ribbon-section">
+          <div className="ribbon-controls">
+            <button className="btn-pro primary" onClick={() => openInputRef.current?.click()}>
+              <FolderOpen size={17} />
+              <span>Open</span>
+            </button>
+            <button className="btn-pro" onClick={handleCreateBlank} title="New blank PDF">
+              <FilePlus size={17} />
+              <span>New</span>
+            </button>
+            <button
+              className="btn-pro"
+              disabled={!activeDoc}
+              onClick={() => activeDoc && window.open(downloadUrl(activeDoc.doc_id, false), "_blank")}
+              title="Save / Download edited PDF"
+            >
+              <Download size={17} />
+              <span>Save</span>
+            </button>
+            <button
+              className="btn-pro"
+              disabled={!activeDoc}
+              onClick={() => activeDoc && window.open(downloadUrl(activeDoc.doc_id, true), "_blank")}
+              title="Save compressed & optimized PDF"
+            >
+              <Minimize2 size={17} />
+              <span>Compress</span>
+            </button>
+          </div>
+          <div className="ribbon-label">File</div>
         </div>
 
         {/* History Group */}
-        <div className="ribbon-group">
-          <button
-            className="btn"
-            disabled={!activeDoc?.can_undo}
-            onClick={handleUndo}
-            title="Undo (Ctrl+Z)"
-          >
-            <Undo2 size={14} />
-          </button>
-          <button
-            className="btn"
-            disabled={!activeDoc?.can_redo}
-            onClick={handleRedo}
-            title="Redo (Ctrl+Y)"
-          >
-            <Redo2 size={14} />
-          </button>
+        <div className="ribbon-section">
+          <div className="ribbon-controls">
+            <button
+              className="btn-pro"
+              disabled={!activeDoc?.can_undo}
+              onClick={handleUndo}
+              title="Undo (Ctrl+Z)"
+            >
+              <Undo2 size={16} />
+              <span>Undo</span>
+            </button>
+            <button
+              className="btn-pro"
+              disabled={!activeDoc?.can_redo}
+              onClick={handleRedo}
+              title="Redo (Ctrl+Y)"
+            >
+              <Redo2 size={16} />
+              <span>Redo</span>
+            </button>
+          </div>
+          <div className="ribbon-label">History</div>
         </div>
 
-        {/* Editing Tools Group */}
-        <div className="ribbon-group">
-          <button
-            className={`btn ${toolMode === "view" ? "active" : ""}`}
-            onClick={() => setToolMode("view")}
-            title="View / Scroll Mode"
-          >
-            <Hand size={14} /> View
-          </button>
-          <button
-            className={`btn ${toolMode === "edit-text" ? "active" : ""}`}
-            disabled={!activeDoc}
-            onClick={() => setToolMode("edit-text")}
-            title="Edit existing PDF text directly"
-          >
-            <Type size={14} /> Edit Text
-          </button>
-          <button
-            className={`btn ${toolMode === "add-text" ? "active" : ""}`}
-            disabled={!activeDoc}
-            onClick={() => setToolMode("add-text")}
-            title="Add new text box"
-          >
-            <Plus size={14} /> Add Text
-          </button>
-          <button
-            className={`btn ${toolMode === "edit-object" ? "active" : ""}`}
-            disabled={!activeDoc}
-            onClick={() => setToolMode("edit-object")}
-            title="Move, resize, replace or delete images & objects"
-          >
-            <BoxSelect size={14} /> Edit Objects
-          </button>
-          <button
-            className={`btn ${toolMode === "add-image" ? "active" : ""}`}
-            disabled={!activeDoc}
-            onClick={() => setToolMode("add-image")}
-            title="Insert an image or logo"
-          >
-            <ImagePlus size={14} /> Add Image
-          </button>
-          <button
-            className={`btn ${toolMode === "sign" ? "active" : ""}`}
-            disabled={!activeDoc}
-            onClick={() => setShowSignModal(true)}
-            title="Draw, type, or upload your signature and stamp it on the PDF"
-          >
-            <PenTool size={14} /> Sign
-          </button>
+        {/* Editing & Sign Tools Group */}
+        <div className="ribbon-section">
+          <div className="ribbon-controls">
+            <button
+              className={`btn-pro ${toolMode === "view" ? "active" : ""}`}
+              onClick={() => setToolMode("view")}
+              title="View / Scroll Mode"
+            >
+              <Hand size={17} />
+              <span>Hand</span>
+            </button>
+            <button
+              className={`btn-pro ${toolMode === "edit-text" ? "active" : ""}`}
+              disabled={!activeDoc}
+              onClick={() => setToolMode("edit-text")}
+              title="Edit existing PDF text directly"
+            >
+              <Type size={17} />
+              <span>Edit Text</span>
+            </button>
+            <button
+              className={`btn-pro ${toolMode === "add-text" ? "active" : ""}`}
+              disabled={!activeDoc}
+              onClick={() => setToolMode("add-text")}
+              title="Add new text box"
+            >
+              <Plus size={17} />
+              <span>Add Text</span>
+            </button>
+            <button
+              className={`btn-pro ${toolMode === "edit-object" ? "active" : ""}`}
+              disabled={!activeDoc}
+              onClick={() => setToolMode("edit-object")}
+              title="Move, resize, replace or delete images & objects"
+            >
+              <BoxSelect size={17} />
+              <span>Objects</span>
+            </button>
+            <button
+              className={`btn-pro ${toolMode === "add-image" ? "active" : ""}`}
+              disabled={!activeDoc}
+              onClick={() => setToolMode("add-image")}
+              title="Insert an image or logo"
+            >
+              <ImagePlus size={17} />
+              <span>Image</span>
+            </button>
+            <button
+              className={`btn-pro ${toolMode === "sign" ? "active" : ""}`}
+              disabled={!activeDoc}
+              onClick={() => setShowSignModal(true)}
+              title="Draw, type, or upload your signature and stamp it on the PDF"
+            >
+              <PenTool size={17} />
+              <span>Sign</span>
+            </button>
+          </div>
+          <div className="ribbon-label">Edit &amp; Sign</div>
         </div>
 
         {/* Page Actions Group */}
-        <div className="ribbon-group">
-          <button
-            className="btn"
-            disabled={!activeDoc}
-            onClick={() => mergeInputRef.current?.click()}
-            title="Merge another PDF into this document"
-          >
-            <FileUp size={14} /> Merge
-          </button>
-          <button
-            className="btn"
-            disabled={!activeDoc}
-            onClick={() => setShowExtractModal(true)}
-            title="Extract custom page ranges (e.g. 1-3, 5, 8-12)"
-          >
-            <Scissors size={14} /> Extract
-          </button>
-          <button
-            className="btn"
-            disabled={!activeDoc || selectedPages.size === 0}
-            onClick={handleRotateSelected}
-            title="Rotate selected pages 90°"
-          >
-            <RotateCw size={14} /> Rotate
-          </button>
-          <button
-            className="btn danger"
-            disabled={!activeDoc || selectedPages.size === 0 || selectedPages.size >= activeDoc.page_count}
-            onClick={handleDeleteSelected}
-            title="Delete selected pages"
-          >
-            <Trash2 size={14} /> Delete
-          </button>
-        </div>
-
-        {/* Zoom & Navigation Group */}
-        <div className="ribbon-group">
-          <button
-            className="btn sm"
-            disabled={!activeDoc}
-            onClick={() => setZoom((z) => Math.max(40, z - 15))}
-            title="Zoom Out"
-          >
-            <ZoomOut size={14} />
-          </button>
-          <span style={{ minWidth: 42, textAlign: "center", fontSize: 12 }}>{zoom}%</span>
-          <button
-            className="btn sm"
-            disabled={!activeDoc}
-            onClick={() => setZoom((z) => Math.min(250, z + 15))}
-            title="Zoom In"
-          >
-            <ZoomIn size={14} />
-          </button>
-
-          {activeDoc && (
-            <form
-              onSubmit={(e) => {
-                e.preventDefault();
-                const n = Number(jumpInput);
-                if (!Number.isNaN(n) && n >= 1 && n <= activeDoc.page_count) {
-                  jumpToPage(n - 1);
-                }
-              }}
-              style={{ display: "flex", alignItems: "center", gap: 4, marginLeft: 6 }}
+        <div className="ribbon-section">
+          <div className="ribbon-controls">
+            <button
+              className="btn-pro"
+              disabled={!activeDoc}
+              onClick={() => mergeInputRef.current?.click()}
+              title="Merge another PDF into this document"
             >
-              <input
-                className="page-jump-input"
-                value={jumpInput}
-                onChange={(e) => setJumpInput(e.target.value)}
-                title="Jump to page number"
-              />
-              <span style={{ color: "var(--text-muted)", fontSize: 12 }}>
-                / {activeDoc.page_count}
-              </span>
-            </form>
-          )}
+              <FileUp size={17} />
+              <span>Merge</span>
+            </button>
+            <button
+              className="btn-pro"
+              disabled={!activeDoc}
+              onClick={() => setShowExtractModal(true)}
+              title="Extract custom page ranges (e.g. 1-3, 5, 8-12)"
+            >
+              <Scissors size={17} />
+              <span>Extract</span>
+            </button>
+            <button
+              className="btn-pro"
+              disabled={!activeDoc || selectedPages.size === 0}
+              onClick={handleRotateSelected}
+              title="Rotate selected pages 90°"
+            >
+              <RotateCw size={17} />
+              <span>Rotate</span>
+            </button>
+            <button
+              className="btn-pro danger"
+              disabled={!activeDoc || selectedPages.size === 0 || selectedPages.size >= activeDoc.page_count}
+              onClick={handleDeleteSelected}
+              title="Delete selected pages"
+            >
+              <Trash2 size={17} />
+              <span>Delete</span>
+            </button>
+          </div>
+          <div className="ribbon-label">Organize Pages</div>
         </div>
 
-        {/* Search */}
-        {activeDoc && (
-          <form className="search-box" onSubmit={handleSearch}>
-            <Search size={13} color="#94a0b4" />
-            <input
-              placeholder="Find text..."
-              value={searchQuery}
-              onChange={(e) => setSearchQuery(e.target.value)}
-            />
-            {searchQuery && (
+        {/* Zoom, Page Jump & Search Group */}
+        <div className="ribbon-section" style={{ borderRight: "none" }}>
+          <div className="ribbon-controls" style={{ gap: 6 }}>
+            <div className="zoom-pill">
               <button
-                type="button"
-                className="tab-close"
-                onClick={() => {
-                  setSearchQuery("");
-                  setSearchMatches([]);
-                }}
+                className="btn sm"
+                disabled={!activeDoc}
+                onClick={() => setZoom((z) => Math.max(40, z - 15))}
+                title="Zoom Out"
               >
-                <X size={12} />
+                <ZoomOut size={13} />
               </button>
+              <span style={{ minWidth: 40, textAlign: "center", fontSize: 12, fontWeight: 500 }}>
+                {zoom}%
+              </span>
+              <button
+                className="btn sm"
+                disabled={!activeDoc}
+                onClick={() => setZoom((z) => Math.min(250, z + 15))}
+                title="Zoom In"
+              >
+                <ZoomIn size={13} />
+              </button>
+            </div>
+
+            {activeDoc && (
+              <form
+                onSubmit={(e) => {
+                  e.preventDefault();
+                  const n = Number(jumpInput);
+                  if (!Number.isNaN(n) && n >= 1 && n <= activeDoc.page_count) {
+                    jumpToPage(n - 1);
+                  }
+                }}
+                style={{ display: "flex", alignItems: "center", gap: 4 }}
+              >
+                <input
+                  className="page-jump-input"
+                  value={jumpInput}
+                  onChange={(e) => setJumpInput(e.target.value)}
+                  title="Jump to page number"
+                />
+                <span style={{ color: "var(--text-muted)", fontSize: 12 }}>
+                  / {activeDoc.page_count}
+                </span>
+              </form>
             )}
-          </form>
-        )}
+
+            {activeDoc && (
+              <form className="search-box" onSubmit={handleSearch}>
+                <Search size={13} color="#94a0b4" />
+                <input
+                  placeholder="Find text..."
+                  value={searchQuery}
+                  onChange={(e) => setSearchQuery(e.target.value)}
+                />
+                {searchQuery && (
+                  <button
+                    type="button"
+                    className="tab-close"
+                    onClick={() => {
+                      setSearchQuery("");
+                      setSearchMatches([]);
+                    }}
+                  >
+                    <X size={12} />
+                  </button>
+                )}
+              </form>
+            )}
+          </div>
+          <div className="ribbon-label">View &amp; Search</div>
+        </div>
       </div>
 
       {/* Main Content Area */}
@@ -633,18 +668,26 @@ export const App: React.FC = () => {
       ) : (
         <div className="empty-state">
           <div className="drop-card">
-            <h1>PDF Studio</h1>
-            <p>
-              Drop any PDF here (even 100+ pages) to merge, extract, reorder, edit text directly
-              like a document, and move or replace images — 100% local & private.
+            <img src="/logo.png" alt="Yogesh's PDF Studio" className="hero-logo-img" />
+            <h1>Yogesh's PDF Studio</h1>
+            <p className="hero-subtitle">
+              Drop any PDF here (even 100+ pages) to edit text directly, move or replace images,
+              sign documents, merge, reorder, and extract custom page ranges — 100% local &amp; private.
             </p>
             <div className="drop-actions">
-              <button className="btn primary" onClick={() => openInputRef.current?.click()}>
-                <FolderOpen size={15} /> Open PDF File
+              <button className="btn primary lg" onClick={() => openInputRef.current?.click()}>
+                <FolderOpen size={16} /> Open PDF File
               </button>
-              <button className="btn" onClick={handleCreateBlank}>
-                <FilePlus size={15} /> New Blank PDF
+              <button className="btn lg subtle" onClick={handleCreateBlank}>
+                <FilePlus size={16} /> New Blank PDF
               </button>
+            </div>
+            <div className="feature-pills">
+              <span>Direct Text Edit</span>
+              <span>Drag &amp; Resize Objects</span>
+              <span>Digital Sign Pad</span>
+              <span>Custom Range Extract</span>
+              <span>100+ Page Engine</span>
             </div>
           </div>
         </div>
@@ -652,13 +695,16 @@ export const App: React.FC = () => {
 
       {/* Status Bar */}
       <footer className="status-bar">
-        <span>{TOOL_HINTS[toolMode]}</span>
+        <span style={{ display: "flex", alignItems: "center", gap: 8 }}>
+          <span className="engine-dot" />
+          {TOOL_HINTS[toolMode]}
+        </span>
         <span>
           {activeDoc
             ? `${activeDoc.filename} • ${activeDoc.page_count} page(s) • ${formatBytes(
                 activeDoc.file_size
               )} • v${activeDoc.version}`
-            : "Ready — PyMuPDF Native C Engine"}
+            : "Yogesh's PDF Studio PRO • Native C MuPDF Engine"}
         </span>
       </footer>
 
