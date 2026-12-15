@@ -1,6 +1,5 @@
 from __future__ import annotations
 
-import base64
 import html as html_lib
 import io
 import uuid
@@ -52,7 +51,9 @@ def _stamp_image_safe(
     image_bytes: bytes,
     keep_proportion: bool = True,
 ) -> None:
-    """Insert an image into a self-contained Form XObject so it renders reliably even on PDFs with broken /Resources."""
+    """Insert an image via a clean 1-page overlay Form XObject.
+    Works reliably on broken-/Resources PDFs, any image size/format, and any page rotation (0/90/180/270).
+    """
     png_bytes, img_w, img_h = _normalize_image_png(image_bytes)
     target = fitz.Rect(rect)
     if keep_proportion and target.width > 0 and target.height > 0:
@@ -61,18 +62,15 @@ def _stamp_image_safe(
         new_h = max(8.0, img_h * scale)
         target = fitz.Rect(target.x0, target.y0, target.x0 + new_w, target.y0 + new_h)
 
-    b64 = base64.b64encode(png_bytes).decode("ascii")
-    html_doc = (
-        f'<img src="data:image/png;base64,{b64}" '
-        f'style="display:block;width:100%;height:100%;"/>'
-    )
-    page.insert_htmlbox(
-        target,
-        html_doc,
-        css="body{margin:0;padding:0;}",
-        scale_low=1.0,
-        overlay=True,
-    )
+    overlay_doc = fitz.open()
+    try:
+        op = overlay_doc.new_page(width=max(target.width, 1.0), height=max(target.height, 1.0))
+        op.insert_image(op.rect, stream=png_bytes, keep_proportion=False)
+        rot = page.rotation % 360
+        unrot_target = target * page.derotation_matrix if rot != 0 else target
+        page.show_pdf_page(unrot_target, overlay_doc, 0, rotate=-rot, overlay=True)
+    finally:
+        overlay_doc.close()
 
 
 def _map_font_family(font_name: str) -> str:
@@ -216,11 +214,15 @@ class DocumentSession:
 
             images: list[dict[str, Any]] = []
             seen_keys: set[tuple[int, float, float, float, float]] = set()
+            rot_mat = page.rotation_matrix if (page.rotation % 360) != 0 else None
             for img_idx, info in enumerate(page.get_image_info(xrefs=True)):
                 bbox_raw = info.get("bbox")
                 if not bbox_raw:
                     continue
-                bbox = [round(float(v), 2) for v in bbox_raw]
+                r_box = fitz.Rect(bbox_raw)
+                if rot_mat is not None:
+                    r_box = r_box * rot_mat
+                bbox = [round(float(r_box.x0), 2), round(float(r_box.y0), 2), round(float(r_box.x1), 2), round(float(r_box.y1), 2)]
                 xref = int(info.get("xref", 0))
                 key = (xref, bbox[0], bbox[1], bbox[2], bbox[3])
                 if key in seen_keys:

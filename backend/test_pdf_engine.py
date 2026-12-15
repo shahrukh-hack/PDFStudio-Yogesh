@@ -271,3 +271,33 @@ def test_add_image_renders_visible_pixels_and_is_editable():
     assert len(elems_after["images"]) == 0
 
 
+def test_add_image_on_rotated_pages_all_angles():
+    img = Image.new("RGBA", (800, 600), (235, 30, 30, 255))
+    buf = io.BytesIO()
+    img.save(buf, format="PNG")
+    png_bytes = buf.getvalue()
+
+    for angle in (0, 90, 180, 270):
+        mgr = DocumentManager()
+        session = mgr.create_blank(f"rot_{angle}.pdf")
+        if angle != 0:
+            session.rotate_pages([0], angle)
+        session.add_image(page_index=0, bbox=[100.0, 120.0, 260.0, 240.0], image_bytes=png_bytes)
+
+        rendered_png = session.render_page(0, dpi=72)
+        rendered = Image.open(io.BytesIO(rendered_png)).convert("RGB")
+        red_pixels = sum(
+            1
+            for y in range(130, 230)
+            for x in range(110, 250)
+            if rendered.getpixel((x, y))[0] > 200 and rendered.getpixel((x, y))[1] < 60
+        )
+        assert red_pixels > 5000, f"Image invisible on {angle}° rotated page! ({red_pixels} red px)"
+        # Element overlay box must also match visual coordinates (100, 120)
+        elems = session.get_page_elements(0)
+        assert len(elems["images"]) == 1
+        bx0, by0 = elems["images"][0]["bbox"][0], elems["images"][0]["bbox"][1]
+        assert abs(bx0 - 100.0) < 3.0 and abs(by0 - 120.0) < 3.0, f"Misaligned overlay on {angle}°: {(bx0, by0)}"
+
+
+
