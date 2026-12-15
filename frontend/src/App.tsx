@@ -9,6 +9,7 @@ import {
   Hand,
   ImagePlus,
   Minimize2,
+  PenTool,
   Plus,
   Redo2,
   RotateCw,
@@ -36,7 +37,9 @@ import {
   undoDoc,
   uploadPdf,
 } from "./api";
+import { ExtractModal } from "./components/ExtractModal";
 import { PageCanvas } from "./components/PageCanvas";
+import { SignatureModal } from "./components/SignatureModal";
 import { ThumbnailSidebar } from "./components/ThumbnailSidebar";
 import { DocInfo, SearchMatch, ToolMode } from "./types";
 
@@ -47,11 +50,12 @@ function formatBytes(bytes: number): string {
 }
 
 const TOOL_HINTS: Record<ToolMode, string> = {
-  view: "Scroll, zoom, search, or select pages in the sidebar.",
-  "edit-text": "Click any highlighted text block on a page to edit it directly like a document.",
-  "add-text": "Click anywhere on a page to place a new text box.",
-  "edit-object": "Click any highlighted image/object to drag, resize, replace, or delete it.",
-  "add-image": "Click anywhere on a page to insert an image, logo, or signature.",
+  view: "Scroll, zoom, search, or drag thumbnails in the sidebar to reorder pages.",
+  "edit-text": "Click any text block to edit — click outside (or Ctrl+Enter) to auto-save, Esc to cancel.",
+  "add-text": "Click anywhere on a page to add text — drag Move handle, click outside to auto-save.",
+  "edit-object": "Click any image or signature — drag/resize auto-saves on release, Delete key removes.",
+  "add-image": "Click anywhere on a page to insert an image or logo.",
+  sign: "Click anywhere on a page to stamp your signature (then drag or resize anytime).",
 };
 
 export const App: React.FC = () => {
@@ -67,6 +71,9 @@ export const App: React.FC = () => {
   const [searchQuery, setSearchQuery] = useState<string>("");
   const [searchMatches, setSearchMatches] = useState<SearchMatch[]>([]);
   const [toast, setToast] = useState<{ msg: string; error?: boolean } | null>(null);
+  const [showSignModal, setShowSignModal] = useState(false);
+  const [showExtractModal, setShowExtractModal] = useState(false);
+  const [pendingSignature, setPendingSignature] = useState<File | null>(null);
 
   const openInputRef = useRef<HTMLInputElement | null>(null);
   const mergeInputRef = useRef<HTMLInputElement | null>(null);
@@ -159,20 +166,17 @@ export const App: React.FC = () => {
     }
   };
 
-  const handleExtractSelected = async () => {
-    if (!activeDoc || selectedPages.size === 0) return;
-    const sorted = Array.from(selectedPages).sort((a, b) => a - b);
+  const handleExtractPagesList = async (pagesToExtract: number[]) => {
+    if (!activeDoc || pagesToExtract.length === 0) return;
     try {
-      const blob = await extractPages(activeDoc.doc_id, sorted);
+      const blob = await extractPages(activeDoc.doc_id, pagesToExtract);
       const url = URL.createObjectURL(blob);
       const a = document.createElement("a");
       a.href = url;
-      a.download = `${activeDoc.filename.replace(/\.pdf$/i, "")}_pages_${sorted
-        .map((p) => p + 1)
-        .join("-")}.pdf`;
+      a.download = `${activeDoc.filename.replace(/\.pdf$/i, "")}_extracted_${pagesToExtract.length}p.pdf`;
       a.click();
       URL.revokeObjectURL(url);
-      showToast(`Extracted ${sorted.length} page(s)`);
+      showToast(`Extracted ${pagesToExtract.length} page(s)`);
     } catch (err) {
       showToast((err as Error).message, true);
     }
@@ -470,9 +474,17 @@ export const App: React.FC = () => {
             className={`btn ${toolMode === "add-image" ? "active" : ""}`}
             disabled={!activeDoc}
             onClick={() => setToolMode("add-image")}
-            title="Insert an image, logo, or signature"
+            title="Insert an image or logo"
           >
             <ImagePlus size={14} /> Add Image
+          </button>
+          <button
+            className={`btn ${toolMode === "sign" ? "active" : ""}`}
+            disabled={!activeDoc}
+            onClick={() => setShowSignModal(true)}
+            title="Draw, type, or upload your signature and stamp it on the PDF"
+          >
+            <PenTool size={14} /> Sign
           </button>
         </div>
 
@@ -488,9 +500,9 @@ export const App: React.FC = () => {
           </button>
           <button
             className="btn"
-            disabled={!activeDoc || selectedPages.size === 0}
-            onClick={handleExtractSelected}
-            title="Extract selected pages into a new PDF"
+            disabled={!activeDoc}
+            onClick={() => setShowExtractModal(true)}
+            title="Extract custom page ranges (e.g. 1-3, 5, 8-12)"
           >
             <Scissors size={14} /> Extract
           </button>
@@ -593,7 +605,7 @@ export const App: React.FC = () => {
             onReorder={handleReorder}
             onAddBlank={handleAddBlank}
             onMergeClick={() => mergeInputRef.current?.click()}
-            onExtractSelected={handleExtractSelected}
+            onExtractSelected={() => setShowExtractModal(true)}
             onRotateSelected={handleRotateSelected}
             onDeleteSelected={handleDeleteSelected}
           />
@@ -607,6 +619,7 @@ export const App: React.FC = () => {
                 page={page}
                 zoom={zoom}
                 toolMode={toolMode}
+                pendingSignature={pendingSignature}
                 searchRects={searchRectsByPage.get(page.index) ?? []}
                 onDocUpdated={updateDocInList}
                 onError={(msg) => showToast(msg, true)}
@@ -650,6 +663,28 @@ export const App: React.FC = () => {
       </footer>
 
       {toast && <div className={`toast ${toast.error ? "error" : ""}`}>{toast.msg}</div>}
+
+      {showSignModal && (
+        <SignatureModal
+          onConfirm={(sigFile) => {
+            setPendingSignature(sigFile);
+            setShowSignModal(false);
+            setToolMode("sign");
+            showToast("Click anywhere on a page to place your signature");
+          }}
+          onClose={() => setShowSignModal(false)}
+        />
+      )}
+
+      {showExtractModal && activeDoc && (
+        <ExtractModal
+          pageCount={activeDoc.page_count}
+          selectedPages={selectedPages}
+          activePage={activePage}
+          onExtract={handleExtractPagesList}
+          onClose={() => setShowExtractModal(false)}
+        />
+      )}
 
       <input
         ref={openInputRef}

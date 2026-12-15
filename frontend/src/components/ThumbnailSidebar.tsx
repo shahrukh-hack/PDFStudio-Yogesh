@@ -1,5 +1,7 @@
 import React, { useEffect, useRef, useState } from "react";
 import {
+  ArrowDown,
+  ArrowUp,
   FilePlus2,
   FileUp,
   RotateCw,
@@ -28,21 +30,25 @@ const ThumbItem: React.FC<{
   version: number;
   page: PageMeta;
   selected: boolean;
+  isDragging: boolean;
   isDragOver: boolean;
   onClick: (e: React.MouseEvent) => void;
-  onDragStart: () => void;
+  onDragStart: (e: React.DragEvent) => void;
   onDragOver: (e: React.DragEvent) => void;
-  onDrop: () => void;
+  onDrop: (e: React.DragEvent) => void;
+  onDragEnd: () => void;
 }> = ({
   docId,
   version,
   page,
   selected,
+  isDragging,
   isDragOver,
   onClick,
   onDragStart,
   onDragOver,
   onDrop,
+  onDragEnd,
 }) => {
   const ref = useRef<HTMLDivElement>(null);
   const [visible, setVisible] = useState(false);
@@ -66,13 +72,16 @@ const ThumbItem: React.FC<{
   return (
     <div
       ref={ref}
-      className={`thumb-card ${selected ? "selected" : ""} ${isDragOver ? "drag-over" : ""}`}
+      className={`thumb-card ${selected ? "selected" : ""} ${
+        isDragOver ? "drag-over" : ""
+      } ${isDragging ? "dragging" : ""}`}
       draggable
       onClick={onClick}
       onDragStart={onDragStart}
       onDragOver={onDragOver}
       onDrop={onDrop}
-      title={`Page ${page.index + 1} (Drag to reorder, Ctrl/Shift+Click to multi-select)`}
+      onDragEnd={onDragEnd}
+      title={`Page ${page.index + 1} — Drag to reorder, Ctrl/Shift+Click to multi-select`}
     >
       <div className="thumb-img-wrap" style={{ minHeight: `${estHeight}px` }}>
         {visible ? (
@@ -80,6 +89,7 @@ const ThumbItem: React.FC<{
             src={pageThumbUrl(docId, page.index, version, 160)}
             alt={`Page ${page.index + 1}`}
             loading="lazy"
+            draggable={false}
           />
         ) : (
           <span style={{ color: "#94a3b8", fontSize: 11 }}>p.{page.index + 1}</span>
@@ -105,8 +115,25 @@ export const ThumbnailSidebar: React.FC<Props> = ({
 }) => {
   const [dragFrom, setDragFrom] = useState<number | null>(null);
   const [dragOver, setDragOver] = useState<number | null>(null);
+  const [moveTargetInput, setMoveTargetInput] = useState<string>("");
 
   const selCount = selectedPages.size;
+  const singleSelected = selCount === 1 ? Array.from(selectedPages)[0] : activePage;
+
+  const handleMoveToNumber = (e: React.FormEvent) => {
+    e.preventDefault();
+    const targetNum = Number(moveTargetInput);
+    if (
+      Number.isNaN(targetNum) ||
+      targetNum < 1 ||
+      targetNum > doc.page_count ||
+      targetNum - 1 === singleSelected
+    ) {
+      return;
+    }
+    onReorder(singleSelected, targetNum - 1);
+    setMoveTargetInput("");
+  };
 
   return (
     <aside className="sidebar">
@@ -119,15 +146,10 @@ export const ThumbnailSidebar: React.FC<Props> = ({
           <button className="btn sm" onClick={onAddBlank} title="Add blank page after current">
             <FilePlus2 size={13} /> Add
           </button>
-          <button className="btn sm" onClick={onMergeClick} title="Merge another PDF into this document">
+          <button className="btn sm" onClick={onMergeClick} title="Merge another PDF">
             <FileUp size={13} /> Merge
           </button>
-          <button
-            className="btn sm"
-            onClick={onExtractSelected}
-            disabled={selCount === 0}
-            title="Extract selected pages to a new PDF"
-          >
+          <button className="btn sm" onClick={onExtractSelected} title="Extract custom pages">
             <Scissors size={13} /> Extract
           </button>
           <button
@@ -147,6 +169,38 @@ export const ThumbnailSidebar: React.FC<Props> = ({
             <Trash2 size={13} />
           </button>
         </div>
+
+        {/* Fast Page Reorder Controls (works great even on 100+ page PDFs) */}
+        {doc.page_count > 1 && (
+          <div className="move-page-bar">
+            <button
+              className="btn sm"
+              disabled={singleSelected <= 0}
+              onClick={() => onReorder(singleSelected, singleSelected - 1)}
+              title="Move page up"
+            >
+              <ArrowUp size={12} />
+            </button>
+            <button
+              className="btn sm"
+              disabled={singleSelected >= doc.page_count - 1}
+              onClick={() => onReorder(singleSelected, singleSelected + 1)}
+              title="Move page down"
+            >
+              <ArrowDown size={12} />
+            </button>
+            <form onSubmit={handleMoveToNumber} style={{ display: "flex", gap: 4, flex: 1 }}>
+              <input
+                className="page-jump-input"
+                style={{ width: "100%", textAlign: "left", paddingLeft: 6 }}
+                placeholder={`Move p.${singleSelected + 1} → #`}
+                value={moveTargetInput}
+                onChange={(e) => setMoveTargetInput(e.target.value)}
+                title="Type target page number (e.g. 1 or last) and press Enter"
+              />
+            </form>
+          </div>
+        )}
       </div>
 
       <div className="thumb-list">
@@ -157,6 +211,7 @@ export const ThumbnailSidebar: React.FC<Props> = ({
             version={doc.version}
             page={page}
             selected={selectedPages.has(page.index)}
+            isDragging={dragFrom === page.index}
             isDragOver={dragOver === page.index && dragFrom !== page.index}
             onClick={(e) => {
               onSelectPage(page.index, e);
@@ -164,15 +219,27 @@ export const ThumbnailSidebar: React.FC<Props> = ({
                 onJumpToPage(page.index);
               }
             }}
-            onDragStart={() => setDragFrom(page.index)}
+            onDragStart={(e) => {
+              e.dataTransfer.setData("text/plain", String(page.index));
+              e.dataTransfer.effectAllowed = "move";
+              setDragFrom(page.index);
+            }}
             onDragOver={(e) => {
               e.preventDefault();
-              setDragOver(page.index);
+              e.dataTransfer.dropEffect = "move";
+              if (dragOver !== page.index) setDragOver(page.index);
             }}
-            onDrop={() => {
-              if (dragFrom !== null && dragFrom !== page.index) {
-                onReorder(dragFrom, page.index);
+            onDrop={(e) => {
+              e.preventDefault();
+              const raw = e.dataTransfer.getData("text/plain");
+              const fromIdx = raw !== "" ? Number(raw) : dragFrom;
+              if (fromIdx !== null && !Number.isNaN(fromIdx) && fromIdx !== page.index) {
+                onReorder(fromIdx, page.index);
               }
+              setDragFrom(null);
+              setDragOver(null);
+            }}
+            onDragEnd={() => {
               setDragFrom(null);
               setDragOver(null);
             }}

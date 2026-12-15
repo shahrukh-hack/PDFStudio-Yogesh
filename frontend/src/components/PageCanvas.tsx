@@ -1,5 +1,5 @@
-import React, { useEffect, useRef, useState } from "react";
-import { Check, GripVertical, ImagePlus, Trash2, X } from "lucide-react";
+import React, { useCallback, useEffect, useRef, useState } from "react";
+import { GripVertical, ImagePlus, Trash2, X } from "lucide-react";
 import {
   addImageObject,
   addTextBox,
@@ -24,6 +24,7 @@ interface Props {
   page: PageMeta;
   zoom: number;
   toolMode: ToolMode;
+  pendingSignature: File | null;
   searchRects: [number, number, number, number][];
   onDocUpdated: (info: DocInfo, toastMsg?: string) => void;
   onError: (msg: string) => void;
@@ -36,6 +37,7 @@ interface TextEditorState {
   mode: "edit" | "add";
   oldBbox: [number, number, number, number];
   draftBbox: [number, number, number, number];
+  originalText: string;
   text: string;
   fontFamily: "sans-serif" | "serif" | "monospace";
   fontSize: number;
@@ -46,12 +48,22 @@ interface TextEditorState {
   align: "left" | "center" | "right";
 }
 
+function bboxChanged(a: [number, number, number, number], b: [number, number, number, number]): boolean {
+  return (
+    Math.abs(a[0] - b[0]) > 1.0 ||
+    Math.abs(a[1] - b[1]) > 1.0 ||
+    Math.abs(a[2] - b[2]) > 1.0 ||
+    Math.abs(a[3] - b[3]) > 1.0
+  );
+}
+
 export const PageCanvas: React.FC<Props> = ({
   docId,
   version,
   page,
   zoom,
   toolMode,
+  pendingSignature,
   searchRects,
   onDocUpdated,
   onError,
@@ -60,6 +72,7 @@ export const PageCanvas: React.FC<Props> = ({
   registerRef,
 }) => {
   const containerRef = useRef<HTMLDivElement | null>(null);
+  const editorWrapRef = useRef<HTMLDivElement | null>(null);
   const replaceInputRef = useRef<HTMLInputElement | null>(null);
   const addImageInputRef = useRef<HTMLInputElement | null>(null);
   const pendingImagePoint = useRef<{ x: number; y: number } | null>(null);
@@ -69,11 +82,16 @@ export const PageCanvas: React.FC<Props> = ({
   const [textEditor, setTextEditor] = useState<TextEditorState | null>(null);
   const [saving, setSaving] = useState(false);
 
-  // Selected image object state (in PDF points)
   const [selectedObj, setSelectedObj] = useState<{
     obj: ImageObject;
     draftBbox: [number, number, number, number];
   } | null>(null);
+
+  // Refs to latest states for auto-apply on mouseup / outside click
+  const selectedObjRef = useRef(selectedObj);
+  selectedObjRef.current = selectedObj;
+  const textEditorRef = useRef(textEditor);
+  textEditorRef.current = textEditor;
 
   const dragState = useRef<{
     target: "object" | "text";
@@ -83,7 +101,6 @@ export const PageCanvas: React.FC<Props> = ({
     origBbox: [number, number, number, number];
   } | null>(null);
 
-  // 1 PDF point = 1/72 inch; at zoom=1.0 we display at 96/72 = 1.3333 px per pt
   const scale = (zoom / 100) * (96 / 72);
   const displayWidth = Math.round(page.width * scale);
   const displayHeight = Math.round(page.height * scale);
@@ -105,7 +122,6 @@ export const PageCanvas: React.FC<Props> = ({
     return () => obs.disconnect();
   }, [page.index, onVisible]);
 
-  // Fetch editable elements ONLY when page is in view and an edit mode is active
   useEffect(() => {
     if (!inView) return;
     if (toolMode !== "edit-text" && toolMode !== "edit-object") return;
@@ -114,21 +130,119 @@ export const PageCanvas: React.FC<Props> = ({
       .then((data) => {
         if (!cancelled) setElements(data);
       })
-      .catch(() => {
-        // ignore transient errors
-      });
+      .catch(() => {});
     return () => {
       cancelled = true;
     };
   }, [docId, page.index, version, inView, toolMode]);
 
-  // Clear active editors when switching modes
   useEffect(() => {
     setTextEditor(null);
     setSelectedObj(null);
   }, [toolMode, version]);
 
-  // Global mouse move/up for dragging or resizing selected image object OR text box
+  const commitTextEdit = useCallback(
+    async (deleteOnly = false) => {
+      const ed = textEditorRef.current;
+      if (!ed || saving) return;
+
+      // Skip no-op edits when user clicked outside without changing anything
+      if (
+        !deleteOnly &&
+        ed.mode === "edit" &&
+        ed.text === ed.originalText &&
+        !bboxChanged(ed.oldBbox, ed.draftBbox)
+      ) {
+        setTextEditor(null);
+        return;
+      }
+
+      setSaving(true);
+      try {
+        if (ed.mode === "edit") {
+          const updated = await editTextBlock(docId, page.index, {
+            old_bbox: ed.oldBbox,
+            new_text: deleteOnly ? "" : ed.text,
+            new_bbox: ed.draftBbox,
+            font_family: ed.fontFamily,
+            font_size: ed.fontSize,
+            color_hex: ed.color,
+            bold: ed.bold,
+            italic: ed.italic,
+            align: ed.align,
+            bg_color: ed.bgColor,
+          });
+          setTextEditor(null);
+          onDocUpdated(updated, deleteOnly ? "Text deleted" : "Text saved");
+        } else {
+          if (!ed.text.trim()) {
+            setTextEditor(null);
+            return;
+          }
+          const updated = await addTextBox(docId, page.index, {
+            bbox: ed.draftBbox,
+            text: ed.text,
+            font_family: ed.fontFamily,
+            font_size: ed.fontSize,
+            color_hex: ed.color,
+            bold: ed.bold,
+            italic: ed.italic,
+            align: ed.align,
+          });
+          setTextEditor(null);
+          onDocUpdated(updated, "Text added");
+        }
+      } catch (err) {
+        onError((err as Error).message);
+      } finally {
+        setSaving(false);
+      }
+    },
+    [docId, page.index, saving, onDocUpdated, onError]
+  );
+
+  const commitObjectMoveResize = useCallback(
+    async (sel: { obj: ImageObject; draftBbox: [number, number, number, number] }) => {
+      if (!bboxChanged(sel.obj.bbox, sel.draftBbox)) return;
+      setSaving(true);
+      try {
+        const updated = await editObject(docId, page.index, {
+          action: "move_resize",
+          xref: sel.obj.xref,
+          old_bbox: sel.obj.bbox,
+          new_bbox: sel.draftBbox,
+        });
+        setSelectedObj(null);
+        onDocUpdated(updated, "Object updated");
+      } catch (err) {
+        onError((err as Error).message);
+      } finally {
+        setSaving(false);
+      }
+    },
+    [docId, page.index, onDocUpdated, onError]
+  );
+
+  const commitObjectDelete = useCallback(async () => {
+    const sel = selectedObjRef.current;
+    if (!sel) return;
+    setSaving(true);
+    try {
+      const updated = await editObject(docId, page.index, {
+        action: "delete",
+        xref: sel.obj.xref,
+        old_bbox: sel.obj.bbox,
+      });
+      setSelectedObj(null);
+      onDocUpdated(updated, "Object deleted");
+    } catch (err) {
+      onError((err as Error).message);
+    } finally {
+      setSaving(false);
+    }
+  }, [docId, page.index, onDocUpdated, onError]);
+
+  // Global mouse move/up: drag/resize + AUTO-APPLY on mouseup for objects!
   useEffect(() => {
     const onMove = (e: MouseEvent) => {
       const ds = dragState.current;
@@ -157,22 +271,67 @@ export const PageCanvas: React.FC<Props> = ({
         setTextEditor((prev) => (prev ? { ...prev, draftBbox: nextBbox } : null));
       }
     };
+
     const onUp = () => {
+      const ds = dragState.current;
       dragState.current = null;
+      if (ds?.target === "object" && selectedObjRef.current) {
+        commitObjectMoveResize(selectedObjRef.current);
+      }
     };
+
     window.addEventListener("mousemove", onMove);
     window.addEventListener("mouseup", onUp);
     return () => {
       window.removeEventListener("mousemove", onMove);
       window.removeEventListener("mouseup", onUp);
     };
-  }, [scale, page.width, page.height]);
+  }, [scale, page.width, page.height, commitObjectMoveResize]);
 
-  const handlePageClick = (e: React.MouseEvent<HTMLDivElement>) => {
+  // Auto-apply text edit when clicking outside the text editor box
+  useEffect(() => {
+    if (!textEditor) return;
+    const onOutsideDown = (e: MouseEvent) => {
+      if (dragState.current) return;
+      if (editorWrapRef.current && !editorWrapRef.current.contains(e.target as Node)) {
+        commitTextEdit(false);
+      }
+    };
+    document.addEventListener("mousedown", onOutsideDown);
+    return () => document.removeEventListener("mousedown", onOutsideDown);
+  }, [textEditor, commitTextEdit]);
+
+  // Keyboard shortcuts: Escape cancels, Delete removes selected image object
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === "Escape") {
+        if (textEditorRef.current) setTextEditor(null);
+        if (selectedObjRef.current) setSelectedObj(null);
+      } else if (
+        (e.key === "Delete" || e.key === "Backspace") &&
+        selectedObjRef.current &&
+        !textEditorRef.current &&
+        (e.target as HTMLElement)?.tagName !== "INPUT" &&
+        (e.target as HTMLElement)?.tagName !== "TEXTAREA"
+      ) {
+        e.preventDefault();
+        commitObjectDelete();
+      }
+    };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, [commitObjectDelete]);
+
+  const handlePageClick = async (e: React.MouseEvent<HTMLDivElement>) => {
     if (!containerRef.current) return;
-    // Ignore synthetic/bubbled clicks from hidden <input type="file"> (clientX=0, clientY=0)
     if (e.target instanceof HTMLInputElement) return;
     if (e.clientX === 0 && e.clientY === 0) return;
+
+    // Deselect object if clicking blank page area
+    if (toolMode === "edit-object" && selectedObj) {
+      setSelectedObj(null);
+      return;
+    }
 
     const rect = containerRef.current.getBoundingClientRect();
     const rawX = (e.clientX - rect.left) / scale;
@@ -192,7 +351,8 @@ export const PageCanvas: React.FC<Props> = ({
         mode: "add",
         oldBbox: initBox,
         draftBbox: [...initBox],
-        text: "New text",
+        originalText: "",
+        text: "",
         fontFamily: "sans-serif",
         fontSize: 12,
         color: "#000000",
@@ -204,6 +364,25 @@ export const PageCanvas: React.FC<Props> = ({
     } else if (toolMode === "add-image") {
       pendingImagePoint.current = { x: xPt, y: yPt };
       addImageInputRef.current?.click();
+    } else if (toolMode === "sign" && pendingSignature) {
+      setSaving(true);
+      try {
+        const w = 160;
+        const h = 65;
+        const bbox: [number, number, number, number] = [
+          xPt,
+          yPt,
+          Math.min(page.width - 8, xPt + w),
+          Math.min(page.height - 8, yPt + h),
+        ];
+        const updated = await addImageObject(docId, page.index, pendingSignature, bbox);
+        onDocUpdated(updated, "Signature placed — drag or resize anytime");
+        onToolModeChange?.("edit-object");
+      } catch (err) {
+        onError((err as Error).message);
+      } finally {
+        setSaving(false);
+      }
     }
   };
 
@@ -213,6 +392,7 @@ export const PageCanvas: React.FC<Props> = ({
       mode: "edit",
       oldBbox: block.bbox,
       draftBbox: [...block.bbox],
+      originalText: block.text,
       text: block.text,
       fontFamily: block.font_family,
       fontSize: Math.max(6, Math.min(72, Number(block.size.toFixed(1)))),
@@ -222,87 +402,6 @@ export const PageCanvas: React.FC<Props> = ({
       italic: block.italic,
       align: "left",
     });
-  };
-
-  const commitTextEdit = async (deleteOnly = false) => {
-    if (!textEditor) return;
-    setSaving(true);
-    try {
-      if (textEditor.mode === "edit") {
-        const updated = await editTextBlock(docId, page.index, {
-          old_bbox: textEditor.oldBbox,
-          new_text: deleteOnly ? "" : textEditor.text,
-          new_bbox: textEditor.draftBbox,
-          font_family: textEditor.fontFamily,
-          font_size: textEditor.fontSize,
-          color_hex: textEditor.color,
-          bold: textEditor.bold,
-          italic: textEditor.italic,
-          align: textEditor.align,
-          bg_color: textEditor.bgColor,
-        });
-        setTextEditor(null);
-        onDocUpdated(updated, deleteOnly ? "Text block deleted" : "Text updated");
-      } else {
-        if (!textEditor.text.trim()) {
-          setTextEditor(null);
-          return;
-        }
-        const updated = await addTextBox(docId, page.index, {
-          bbox: textEditor.draftBbox,
-          text: textEditor.text,
-          font_family: textEditor.fontFamily,
-          font_size: textEditor.fontSize,
-          color_hex: textEditor.color,
-          bold: textEditor.bold,
-          italic: textEditor.italic,
-          align: textEditor.align,
-        });
-        setTextEditor(null);
-        onDocUpdated(updated, "Text box added");
-      }
-    } catch (err) {
-      onError((err as Error).message);
-    } finally {
-      setSaving(false);
-    }
-  };
-
-  const commitObjectMoveResize = async () => {
-    if (!selectedObj) return;
-    setSaving(true);
-    try {
-      const updated = await editObject(docId, page.index, {
-        action: "move_resize",
-        xref: selectedObj.obj.xref,
-        old_bbox: selectedObj.obj.bbox,
-        new_bbox: selectedObj.draftBbox,
-      });
-      setSelectedObj(null);
-      onDocUpdated(updated, "Object moved / resized");
-    } catch (err) {
-      onError((err as Error).message);
-    } finally {
-      setSaving(false);
-    }
-  };
-
-  const commitObjectDelete = async () => {
-    if (!selectedObj) return;
-    setSaving(true);
-    try {
-      const updated = await editObject(docId, page.index, {
-        action: "delete",
-        xref: selectedObj.obj.xref,
-        old_bbox: selectedObj.obj.bbox,
-      });
-      setSelectedObj(null);
-      onDocUpdated(updated, "Object deleted");
-    } catch (err) {
-      onError((err as Error).message);
-    } finally {
-      setSaving(false);
-    }
   };
 
   const handleReplaceImageFile = async (e: React.ChangeEvent<HTMLInputElement>) => {
@@ -343,7 +442,7 @@ export const PageCanvas: React.FC<Props> = ({
         Math.min(page.height - 8, pt.y + h),
       ];
       const updated = await addImageObject(docId, page.index, file, bbox);
-      onDocUpdated(updated, "Image inserted — click it to drag or resize");
+      onDocUpdated(updated, "Image inserted — drag or resize anytime");
       onToolModeChange?.("edit-object");
     } catch (err) {
       onError((err as Error).message);
@@ -370,7 +469,7 @@ export const PageCanvas: React.FC<Props> = ({
         width: `${displayWidth}px`,
         height: `${displayHeight}px`,
         cursor:
-          toolMode === "add-text"
+          toolMode === "add-text" || toolMode === "sign"
             ? "crosshair"
             : toolMode === "add-image"
             ? "copy"
@@ -418,13 +517,14 @@ export const PageCanvas: React.FC<Props> = ({
             className="text-block-hit"
             style={boxStyle(block.bbox)}
             onClick={(e) => openTextBlockEditor(block, e)}
-            title="Click to edit text directly"
+            title="Click to edit text directly (click outside to auto-save, Esc to cancel)"
           />
         ))}
 
-      {/* Inline direct text editor (draggable + resizable) */}
+      {/* Inline direct text editor (auto-saves on outside click or Ctrl+Enter) */}
       {textEditor && (
         <div
+          ref={editorWrapRef}
           className="inline-editor-wrap"
           style={{
             left: `${textEditor.draftBbox[0] * scale}px`,
@@ -502,14 +602,6 @@ export const PageCanvas: React.FC<Props> = ({
               title="Text Color"
             />
 
-            <button
-              className="btn sm primary"
-              disabled={saving}
-              onClick={() => commitTextEdit(false)}
-              title="Apply text edit to PDF"
-            >
-              <Check size={13} /> Apply
-            </button>
             {textEditor.mode === "edit" && (
               <button
                 className="btn sm danger"
@@ -524,7 +616,7 @@ export const PageCanvas: React.FC<Props> = ({
               className="btn sm"
               disabled={saving}
               onClick={() => setTextEditor(null)}
-              title="Cancel"
+              title="Cancel (Esc)"
             >
               <X size={13} />
             </button>
@@ -533,8 +625,18 @@ export const PageCanvas: React.FC<Props> = ({
           <textarea
             className="inline-textarea"
             autoFocus
+            placeholder="Type text... (click outside or Ctrl+Enter to save)"
             value={textEditor.text}
             onChange={(e) => setTextEditor({ ...textEditor, text: e.target.value })}
+            onKeyDown={(e) => {
+              if ((e.ctrlKey || e.metaKey) && e.key === "Enter") {
+                e.preventDefault();
+                commitTextEdit(false);
+              } else if (e.key === "Escape") {
+                e.preventDefault();
+                setTextEditor(null);
+              }
+            }}
             style={{
               fontFamily: textEditor.fontFamily,
               fontSize: `${textEditor.fontSize * scale}px`,
@@ -561,7 +663,7 @@ export const PageCanvas: React.FC<Props> = ({
         </div>
       )}
 
-      {/* Editable image objects overlay */}
+      {/* Editable image / signature objects overlay */}
       {inView &&
         toolMode === "edit-object" &&
         elements?.images.map((img) => {
@@ -576,12 +678,12 @@ export const PageCanvas: React.FC<Props> = ({
                 e.stopPropagation();
                 setSelectedObj({ obj: img, draftBbox: [...img.bbox] });
               }}
-              title="Click to select, move, resize, replace or delete image"
+              title="Click to drag, resize (auto-saves on release), replace, or press Delete"
             />
           );
         })}
 
-      {/* Active selected image object with drag + resize + toolbar */}
+      {/* Active selected image/signature object (auto-applies on mouseup!) */}
       {selectedObj && (
         <div
           className="object-selected"
@@ -600,14 +702,6 @@ export const PageCanvas: React.FC<Props> = ({
         >
           <div className="floating-bar" onMouseDown={(e) => e.stopPropagation()}>
             <button
-              className="btn sm primary"
-              disabled={saving}
-              onClick={commitObjectMoveResize}
-              title="Save new position and size"
-            >
-              <Check size={13} /> Apply
-            </button>
-            <button
               className="btn sm"
               disabled={saving}
               onClick={() => replaceInputRef.current?.click()}
@@ -619,7 +713,7 @@ export const PageCanvas: React.FC<Props> = ({
               className="btn sm danger"
               disabled={saving}
               onClick={commitObjectDelete}
-              title="Delete image object"
+              title="Delete object (Delete key)"
             >
               <Trash2 size={13} /> Delete
             </button>
@@ -627,13 +721,14 @@ export const PageCanvas: React.FC<Props> = ({
               className="btn sm"
               disabled={saving}
               onClick={() => setSelectedObj(null)}
-              title="Cancel"
+              title="Deselect (Esc)"
             >
               <X size={13} />
             </button>
           </div>
           <div
             className="resize-handle"
+            title="Drag corner to resize (auto-saves on release)"
             onMouseDown={(e) => {
               e.stopPropagation();
               dragState.current = {

@@ -55,4 +55,5 @@ export type ToolMode =
   | "edit-text"
   | "add-text"
   | "edit-object"
-  | "add-image";
+  | "add-image"
+  | "sign";
