@@ -115,45 +115,60 @@ class DocumentSession:
 
             text_blocks: list[dict[str, Any]] = []
             raw_dict = page.get_text("dict", flags=fitz.TEXTFLAGS_TEXT)
-            for b_idx, block in enumerate(raw_dict.get("blocks", [])):
+            seg_counter = 0
+            for block in raw_dict.get("blocks", []):
                 if block.get("type") != 0:
                     continue
-                lines_text: list[str] = []
-                spans_meta: list[dict[str, Any]] = []
                 for line in block.get("lines", []):
-                    line_str = "".join(s.get("text", "") for s in line.get("spans", []))
-                    if line_str.strip():
-                        lines_text.append(line_str)
-                    for span in line.get("spans", []):
-                        if span.get("text", "").strip():
-                            spans_meta.append(span)
-                full_text = "\n".join(lines_text).strip()
-                if not full_text:
-                    continue
+                    spans = [s for s in line.get("spans", []) if s.get("text", "").strip()]
+                    if not spans:
+                        continue
+                    # Split line into separate column-aware segments whenever there is a
+                    # noticeable horizontal gap (e.g., invoice label on left, price on right).
+                    spans.sort(key=lambda s: s["bbox"][0])
+                    groups: list[list[dict[str, Any]]] = [[spans[0]]]
+                    for sp in spans[1:]:
+                        prev = groups[-1][-1]
+                        gap = sp["bbox"][0] - prev["bbox"][2]
+                        threshold = max(14.0, float(prev.get("size", 10.0)) * 1.35)
+                        if gap > threshold:
+                            groups.append([sp])
+                        else:
+                            groups[-1].append(sp)
 
-                # Pick dominant span style (first non-empty span or longest span)
-                dom = max(spans_meta, key=lambda s: len(s.get("text", ""))) if spans_meta else {}
-                flags = int(dom.get("flags", 0))
-                font_raw = str(dom.get("font", "Helvetica"))
-                is_bold = bool(flags & 16) or ("bold" in font_raw.lower())
-                is_italic = bool(flags & 2) or ("italic" in font_raw.lower() or "oblique" in font_raw.lower())
-                size = round(float(dom.get("size", 11.0)), 1)
-                color_hex = _int_color_to_hex(int(dom.get("color", 0)))
+                    for grp in groups:
+                        text_str = "".join(s.get("text", "") for s in grp).strip()
+                        if not text_str:
+                            continue
+                        x0 = min(float(s["bbox"][0]) for s in grp)
+                        y0 = min(float(s["bbox"][1]) for s in grp)
+                        x1 = max(float(s["bbox"][2]) for s in grp)
+                        y1 = max(float(s["bbox"][3]) for s in grp)
 
-                bbox = [round(float(v), 2) for v in block["bbox"]]
-                text_blocks.append(
-                    {
-                        "id": f"txt-{page_index}-{b_idx}",
-                        "bbox": bbox,
-                        "text": full_text,
-                        "font": font_raw,
-                        "font_family": _map_font_family(font_raw),
-                        "size": size,
-                        "color": color_hex,
-                        "bold": is_bold,
-                        "italic": is_italic,
-                    }
-                )
+                        dom = max(grp, key=lambda s: len(s.get("text", "")))
+                        flags = int(dom.get("flags", 0))
+                        font_raw = str(dom.get("font", "Helvetica"))
+                        is_bold = bool(flags & 16) or ("bold" in font_raw.lower())
+                        is_italic = bool(flags & 2) or (
+                            "italic" in font_raw.lower() or "oblique" in font_raw.lower()
+                        )
+                        size = round(float(dom.get("size", 11.0)), 1)
+                        color_hex = _int_color_to_hex(int(dom.get("color", 0)))
+
+                        text_blocks.append(
+                            {
+                                "id": f"txt-{page_index}-{seg_counter}",
+                                "bbox": [round(x0, 2), round(y0, 2), round(x1, 2), round(y1, 2)],
+                                "text": text_str,
+                                "font": font_raw,
+                                "font_family": _map_font_family(font_raw),
+                                "size": size,
+                                "color": color_hex,
+                                "bold": is_bold,
+                                "italic": is_italic,
+                            }
+                        )
+                        seg_counter += 1
 
             images: list[dict[str, Any]] = []
             seen_keys: set[tuple[int, float, float, float, float]] = set()
@@ -204,24 +219,24 @@ class DocumentSession:
         bold: bool = False,
         italic: bool = False,
         align: str = "left",
-        bg_color: str = "#ffffff",
+        bg_color: str = "transparent",
     ) -> dict[str, Any]:
         with self._open() as doc:
             if page_index < 0 or page_index >= len(doc):
                 raise IndexError("Page index out of range")
             page = doc[page_index]
 
-            # 1. Cleanly redact old text area without destroying underlying images
+            # 1. Cleanly remove ONLY the old text glyphs without painting any opaque box
+            #    over backgrounds, borders, table lines, or images (fill=False).
             redact_rect = fitz.Rect(old_bbox)
-            # Slight padding so descenders/ascenders don't leave artifacts
             redact_rect = fitz.Rect(
-                max(0, redact_rect.x0 - 1.0),
-                max(0, redact_rect.y0 - 1.0),
-                min(page.rect.width, redact_rect.x1 + 1.0),
-                min(page.rect.height, redact_rect.y1 + 1.0),
+                max(0, redact_rect.x0 - 0.5),
+                max(0, redact_rect.y0 - 0.5),
+                min(page.rect.width, redact_rect.x1 + 0.5),
+                min(page.rect.height, redact_rect.y1 + 0.5),
             )
-            fill_rgb = _hex_to_rgb_float(bg_color)
-            page.add_redact_annot(redact_rect, fill=fill_rgb)
+            fill_val = False if (not bg_color or bg_color.lower() == "transparent") else _hex_to_rgb_float(bg_color)
+            page.add_redact_annot(redact_rect, fill=fill_val)
             page.apply_redactions(
                 images=fitz.PDF_REDACT_IMAGE_NONE,
                 graphics=fitz.PDF_REDACT_LINE_ART_NONE,
@@ -230,13 +245,13 @@ class DocumentSession:
             # 2. Insert replacement text with automatic line wrapping / reflow
             if new_text.strip():
                 target = fitz.Rect(new_bbox if new_bbox else old_bbox)
-                # Ensure minimum height so single-line edits never clip
+                # Keep original width (or expand slightly if user typed a bit more on one line)
                 min_h = max(target.height, font_size * 1.45)
                 target = fitz.Rect(
                     target.x0,
                     target.y0,
-                    max(target.x1, target.x0 + 24.0),
-                    min(page.rect.height, target.y0 + min_h + 4.0),
+                    min(page.rect.width - 4.0, max(target.x1, target.x0 + 24.0)),
+                    min(page.rect.height - 4.0, target.y0 + min_h + 4.0),
                 )
                 self._insert_styled_html(
                     page=page,

@@ -180,3 +180,52 @@ def test_fastapi_endpoints_roundtrip():
     dl = client.get(f"/api/docs/{doc_id}/download?compress=true")
     assert dl.status_code == 200
     assert dl.content.startswith(b"%PDF")
+
+
+def test_invoice_column_split_and_transparent_redaction_preserves_lines():
+    # Create an invoice-like PDF with two columns on the same row and a horizontal border line
+    doc = fitz.open()
+    page = doc.new_page(width=595, height=842)
+    page.insert_text((72, 200), "Total", fontsize=12)
+    page.insert_text((280, 200), "$292.11 (includes GST)", fontsize=12)
+    # Draw a black horizontal border line right below the text
+    page.draw_line(fitz.Point(72, 206), fitz.Point(450, 206), color=(0, 0, 0), width=2)
+    pdf_bytes = doc.tobytes(deflate=True)
+    doc.close()
+
+    mgr = DocumentManager()
+    session = mgr.open_document("invoice_cols.pdf", pdf_bytes)
+
+    # 1. Must split left column ("Total") and right column ("$292.11 (includes GST)") into 2 separate boxes
+    elems = session.get_page_elements(0)
+    texts = [b["text"] for b in elems["text_blocks"]]
+    assert any("Total" in t and "292.11" not in t for t in texts), f"Columns were merged: {texts}"
+    price_block = next(b for b in elems["text_blocks"] if "292.11" in b["text"])
+
+    # 2. Edit only the right column to "$292.11" with transparent redaction
+    session.edit_text_block(
+        page_index=0,
+        old_bbox=price_block["bbox"],
+        new_text="$292.11",
+        new_bbox=price_block["bbox"],
+        font_family="sans-serif",
+        font_size=12.0,
+        color_hex="#000000",
+        bold=True,
+        bg_color="transparent",
+    )
+
+    # "Total" must still be untouched on the left, and "(includes GST)" must be gone
+    assert len(session.search("Total")) == 1
+    assert len(session.search("292.11")) == 1
+    assert len(session.search("GST")) == 0
+
+    # 3. Verify the black horizontal border line at y=206 under x=300 was NOT erased
+    png = session.render_page(0, dpi=72)
+    im = Image.open(io.BytesIO(png)).convert("RGB")
+    # Check dark pixels near (300, 206)
+    dark_pixels = sum(
+        1 for y in range(204, 209) for x in range(290, 320) if im.getpixel((x, y))[0] < 80
+    )
+    assert dark_pixels > 15, f"Border line was erased! Only {dark_pixels} dark pixels found."
+

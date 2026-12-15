@@ -1,5 +1,5 @@
 import React, { useEffect, useRef, useState } from "react";
-import { Check, ImagePlus, Trash2, X } from "lucide-react";
+import { Check, GripVertical, ImagePlus, Trash2, X } from "lucide-react";
 import {
   addImageObject,
   addTextBox,
@@ -34,6 +34,7 @@ interface Props {
 interface TextEditorState {
   mode: "edit" | "add";
   oldBbox: [number, number, number, number];
+  draftBbox: [number, number, number, number];
   text: string;
   fontFamily: "sans-serif" | "serif" | "monospace";
   fontSize: number;
@@ -73,6 +74,7 @@ export const PageCanvas: React.FC<Props> = ({
   } | null>(null);
 
   const dragState = useRef<{
+    target: "object" | "text";
     kind: "move" | "resize";
     startX: number;
     startY: number;
@@ -124,7 +126,7 @@ export const PageCanvas: React.FC<Props> = ({
     setSelectedObj(null);
   }, [toolMode, version]);
 
-  // Global mouse move/up for dragging or resizing selected image object
+  // Global mouse move/up for dragging or resizing selected image object OR text box
   useEffect(() => {
     const onMove = (e: MouseEvent) => {
       const ds = dragState.current;
@@ -132,19 +134,25 @@ export const PageCanvas: React.FC<Props> = ({
       const dxPt = (e.clientX - ds.startX) / scale;
       const dyPt = (e.clientY - ds.startY) / scale;
       const [x0, y0, x1, y1] = ds.origBbox;
-      if (ds.kind === "move") {
-        setSelectedObj((prev) =>
-          prev ? { ...prev, draftBbox: [x0 + dxPt, y0 + dyPt, x1 + dxPt, y1 + dyPt] } : null
-        );
+      const nextBbox: [number, number, number, number] =
+        ds.kind === "move"
+          ? [
+              Math.max(0, x0 + dxPt),
+              Math.max(0, y0 + dyPt),
+              Math.min(page.width, x1 + dxPt),
+              Math.min(page.height, y1 + dyPt),
+            ]
+          : [
+              x0,
+              y0,
+              Math.min(page.width, Math.max(x0 + 24, x1 + dxPt)),
+              Math.min(page.height, Math.max(y0 + 18, y1 + dyPt)),
+            ];
+
+      if (ds.target === "object") {
+        setSelectedObj((prev) => (prev ? { ...prev, draftBbox: nextBbox } : null));
       } else {
-        setSelectedObj((prev) =>
-          prev
-            ? {
-                ...prev,
-                draftBbox: [x0, y0, Math.max(x0 + 16, x1 + dxPt), Math.max(y0 + 16, y1 + dyPt)],
-              }
-            : null
-        );
+        setTextEditor((prev) => (prev ? { ...prev, draftBbox: nextBbox } : null));
       }
     };
     const onUp = () => {
@@ -156,7 +164,7 @@ export const PageCanvas: React.FC<Props> = ({
       window.removeEventListener("mousemove", onMove);
       window.removeEventListener("mouseup", onUp);
     };
-  }, [scale]);
+  }, [scale, page.width, page.height]);
 
   const handlePageClick = (e: React.MouseEvent<HTMLDivElement>) => {
     if (!containerRef.current) return;
@@ -165,14 +173,21 @@ export const PageCanvas: React.FC<Props> = ({
       const xPt = (e.clientX - rect.left) / scale;
       const yPt = (e.clientY - rect.top) / scale;
       const w = Math.min(220, page.width - xPt - 10);
+      const initBox: [number, number, number, number] = [
+        xPt,
+        yPt,
+        xPt + Math.max(100, w),
+        yPt + 38,
+      ];
       setTextEditor({
         mode: "add",
-        oldBbox: [xPt, yPt, xPt + Math.max(100, w), yPt + 38],
+        oldBbox: initBox,
+        draftBbox: [...initBox],
         text: "New text",
         fontFamily: "sans-serif",
         fontSize: 12,
         color: "#000000",
-        bgColor: "#ffffff",
+        bgColor: "transparent",
         bold: false,
         italic: false,
         align: "left",
@@ -192,11 +207,12 @@ export const PageCanvas: React.FC<Props> = ({
     setTextEditor({
       mode: "edit",
       oldBbox: block.bbox,
+      draftBbox: [...block.bbox],
       text: block.text,
       fontFamily: block.font_family,
       fontSize: Math.max(6, Math.min(72, Math.round(block.size))),
       color: block.color || "#000000",
-      bgColor: "#ffffff",
+      bgColor: "transparent",
       bold: block.bold,
       italic: block.italic,
       align: "left",
@@ -211,6 +227,7 @@ export const PageCanvas: React.FC<Props> = ({
         const updated = await editTextBlock(docId, page.index, {
           old_bbox: textEditor.oldBbox,
           new_text: deleteOnly ? "" : textEditor.text,
+          new_bbox: textEditor.draftBbox,
           font_family: textEditor.fontFamily,
           font_size: textEditor.fontSize,
           color_hex: textEditor.color,
@@ -227,7 +244,7 @@ export const PageCanvas: React.FC<Props> = ({
           return;
         }
         const updated = await addTextBox(docId, page.index, {
-          bbox: textEditor.oldBbox,
+          bbox: textEditor.draftBbox,
           text: textEditor.text,
           font_family: textEditor.fontFamily,
           font_size: textEditor.fontSize,
@@ -399,19 +416,36 @@ export const PageCanvas: React.FC<Props> = ({
           />
         ))}
 
-      {/* Inline direct text editor */}
+      {/* Inline direct text editor (draggable + resizable) */}
       {textEditor && (
         <div
           className="inline-editor-wrap"
           style={{
-            left: `${textEditor.oldBbox[0] * scale}px`,
-            top: `${textEditor.oldBbox[1] * scale}px`,
-            width: `${Math.max(140, (textEditor.oldBbox[2] - textEditor.oldBbox[0]) * scale + 24)}px`,
-            height: `${Math.max(38, (textEditor.oldBbox[3] - textEditor.oldBbox[1]) * scale + 18)}px`,
+            left: `${textEditor.draftBbox[0] * scale}px`,
+            top: `${textEditor.draftBbox[1] * scale}px`,
+            width: `${Math.max(80, (textEditor.draftBbox[2] - textEditor.draftBbox[0]) * scale + 18)}px`,
+            height: `${Math.max(30, (textEditor.draftBbox[3] - textEditor.draftBbox[1]) * scale + 12)}px`,
           }}
           onClick={(e) => e.stopPropagation()}
         >
           <div className="floating-bar">
+            <span
+              className="drag-grip"
+              title="Drag to move this text box anywhere on the page"
+              onMouseDown={(e) => {
+                e.stopPropagation();
+                dragState.current = {
+                  target: "text",
+                  kind: "move",
+                  startX: e.clientX,
+                  startY: e.clientY,
+                  origBbox: [...textEditor.draftBbox],
+                };
+              }}
+            >
+              <GripVertical size={14} /> Move
+            </span>
+
             <select
               value={textEditor.fontFamily}
               onChange={(e) =>
@@ -460,14 +494,6 @@ export const PageCanvas: React.FC<Props> = ({
               onChange={(e) => setTextEditor({ ...textEditor, color: e.target.value })}
               title="Text Color"
             />
-            {textEditor.mode === "edit" && (
-              <input
-                type="color"
-                value={textEditor.bgColor}
-                onChange={(e) => setTextEditor({ ...textEditor, bgColor: e.target.value })}
-                title="Background Fill Color (to cover old text)"
-              />
-            )}
 
             <button
               className="btn sm primary"
@@ -482,7 +508,7 @@ export const PageCanvas: React.FC<Props> = ({
                 className="btn sm danger"
                 disabled={saving}
                 onClick={() => commitTextEdit(true)}
-                title="Delete this text block"
+                title="Delete this text block (keeps background & lines intact)"
               >
                 <Trash2 size={13} />
               </button>
@@ -509,6 +535,20 @@ export const PageCanvas: React.FC<Props> = ({
               fontWeight: textEditor.bold ? "bold" : "normal",
               fontStyle: textEditor.italic ? "italic" : "normal",
               textAlign: textEditor.align,
+            }}
+          />
+          <div
+            className="resize-handle-text"
+            title="Drag to resize text box"
+            onMouseDown={(e) => {
+              e.stopPropagation();
+              dragState.current = {
+                target: "text",
+                kind: "resize",
+                startX: e.clientX,
+                startY: e.clientY,
+                origBbox: [...textEditor.draftBbox],
+              };
             }}
           />
         </div>
@@ -543,6 +583,7 @@ export const PageCanvas: React.FC<Props> = ({
           onMouseDown={(e) => {
             e.stopPropagation();
             dragState.current = {
+              target: "object",
               kind: "move",
               startX: e.clientX,
               startY: e.clientY,
@@ -589,6 +630,7 @@ export const PageCanvas: React.FC<Props> = ({
             onMouseDown={(e) => {
               e.stopPropagation();
               dragState.current = {
+                target: "object",
                 kind: "resize",
                 startX: e.clientX,
                 startY: e.clientY,

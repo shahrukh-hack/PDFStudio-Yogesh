@@ -54,7 +54,7 @@ class EditTextRequest(BaseModel):
     bold: bool = False
     italic: bool = False
     align: str = "left"
-    bg_color: str = "#ffffff"
+    bg_color: str = "transparent"
 
 
 class AddTextRequest(BaseModel):
