@@ -13,7 +13,7 @@ from pydantic import BaseModel, Field
 
 from pdf_engine import DocumentManager
 
-app = FastAPI(title="Hyka PDF Studio API", version="0.1.0")
+app = FastAPI(title="Yogesh's PDF Studio API", version="1.0.0")
 
 app.add_middleware(
     CORSMiddleware,

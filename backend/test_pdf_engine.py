@@ -90,14 +90,14 @@ def test_direct_inline_text_edit_and_undo_redo():
     session.edit_text_block(
         page_index=0,
         old_bbox=target_block["bbox"],
-        new_text="Customer: Hyka Technologies | Amount: $2,499.00 | PAID",
+        new_text="Customer: Sample Corp | Amount: $2,499.00 | PAID",
         font_family="sans-serif",
         font_size=11.0,
         color_hex="#000000",
         bold=True,
     )
 
-    assert len(session.search("Hyka Technologies")) == 1
+    assert len(session.search("Sample Corp")) == 1
     # Page 0 should no longer contain "Acme Corp" (Page 1 still untouched)
     acme_pages = [m["page_index"] for m in session.search("Acme Corp")]
     assert 0 not in acme_pages
@@ -107,11 +107,11 @@ def test_direct_inline_text_edit_and_undo_redo():
     session.undo()
     acme_pages_after_undo = [m["page_index"] for m in session.search("Acme Corp")]
     assert 0 in acme_pages_after_undo
-    assert len(session.search("Hyka Technologies")) == 0
+    assert len(session.search("Sample Corp")) == 0
 
     # Redo re-applies edited text
     session.redo()
-    assert len(session.search("Hyka Technologies")) == 1
+    assert len(session.search("Sample Corp")) == 1
 
 
 def test_image_object_move_replace_delete():
