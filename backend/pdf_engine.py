@@ -1,11 +1,14 @@
 from __future__ import annotations
 
+import base64
 import html as html_lib
+import io
 import uuid
 from dataclasses import dataclass, field
 from typing import Any
 
 import pymupdf as fitz  # PyMuPDF
+from PIL import Image, ImageOps
 
 
 MAX_UNDO_HISTORY = 25
@@ -28,6 +31,47 @@ def _hex_to_rgb_float(color_hex: str) -> tuple[float, float, float]:
         int(h[0:2], 16) / 255.0,
         int(h[2:4], 16) / 255.0,
         int(h[4:6], 16) / 255.0,
+    )
+
+
+def _normalize_image_png(image_bytes: bytes) -> tuple[bytes, int, int]:
+    """Decode any image format (PNG/JPG/WebP/BMP/GIF) via Pillow and return clean RGBA PNG bytes + (w, h)."""
+    with Image.open(io.BytesIO(image_bytes)) as im:
+        im = ImageOps.exif_transpose(im)
+        if im.mode not in ("RGB", "RGBA"):
+            im = im.convert("RGBA")
+        w, h = im.size
+        buf = io.BytesIO()
+        im.save(buf, format="PNG")
+        return buf.getvalue(), max(w, 1), max(h, 1)
+
+
+def _stamp_image_safe(
+    page: fitz.Page,
+    rect: fitz.Rect,
+    image_bytes: bytes,
+    keep_proportion: bool = True,
+) -> None:
+    """Insert an image into a self-contained Form XObject so it renders reliably even on PDFs with broken /Resources."""
+    png_bytes, img_w, img_h = _normalize_image_png(image_bytes)
+    target = fitz.Rect(rect)
+    if keep_proportion and target.width > 0 and target.height > 0:
+        scale = min(target.width / img_w, target.height / img_h)
+        new_w = max(8.0, img_w * scale)
+        new_h = max(8.0, img_h * scale)
+        target = fitz.Rect(target.x0, target.y0, target.x0 + new_w, target.y0 + new_h)
+
+    b64 = base64.b64encode(png_bytes).decode("ascii")
+    html_doc = (
+        f'<img src="data:image/png;base64,{b64}" '
+        f'style="display:block;width:100%;height:100%;"/>'
+    )
+    page.insert_htmlbox(
+        target,
+        html_doc,
+        css="body{margin:0;padding:0;}",
+        scale_low=1.0,
+        overlay=True,
     )
 
 
@@ -373,10 +417,10 @@ class DocumentSession:
                 page.apply_redactions(text=fitz.PDF_REDACT_TEXT_NONE)
 
             if action == "move_resize" and extracted_bytes and new_bbox:
-                page.insert_image(fitz.Rect(new_bbox), stream=extracted_bytes, keep_proportion=False)
+                _stamp_image_safe(page, fitz.Rect(new_bbox), extracted_bytes, keep_proportion=False)
             elif action == "replace" and new_image_bytes:
                 target = fitz.Rect(new_bbox if new_bbox else old_bbox)
-                page.insert_image(target, stream=new_image_bytes, keep_proportion=True)
+                _stamp_image_safe(page, target, new_image_bytes, keep_proportion=True)
             elif action == "delete":
                 pass
             else:
@@ -390,7 +434,7 @@ class DocumentSession:
             if page_index < 0 or page_index >= len(doc):
                 raise IndexError("Page index out of range")
             page = doc[page_index]
-            page.insert_image(fitz.Rect(bbox), stream=image_bytes, keep_proportion=True)
+            _stamp_image_safe(page, fitz.Rect(bbox), image_bytes, keep_proportion=True)
             self._commit(doc)
         return self.get_info()
 

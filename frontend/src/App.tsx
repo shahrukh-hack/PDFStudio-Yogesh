@@ -610,6 +610,7 @@ export const App: React.FC = () => {
                 searchRects={searchRectsByPage.get(page.index) ?? []}
                 onDocUpdated={updateDocInList}
                 onError={(msg) => showToast(msg, true)}
+                onToolModeChange={setToolMode}
                 onVisible={handlePageVisible}
                 registerRef={registerPageRef}
               />

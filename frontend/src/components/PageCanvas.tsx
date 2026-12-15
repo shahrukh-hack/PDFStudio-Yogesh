@@ -27,6 +27,7 @@ interface Props {
   searchRects: [number, number, number, number][];
   onDocUpdated: (info: DocInfo, toastMsg?: string) => void;
   onError: (msg: string) => void;
+  onToolModeChange?: (mode: ToolMode) => void;
   onVisible?: (pageIndex: number) => void;
   registerRef: (pageIndex: number, el: HTMLDivElement | null) => void;
 }
@@ -54,6 +55,7 @@ export const PageCanvas: React.FC<Props> = ({
   searchRects,
   onDocUpdated,
   onError,
+  onToolModeChange,
   onVisible,
   registerRef,
 }) => {
@@ -338,7 +340,8 @@ export const PageCanvas: React.FC<Props> = ({
         Math.min(page.height - 8, pt.y + h),
       ];
       const updated = await addImageObject(docId, page.index, file, bbox);
-      onDocUpdated(updated, "Image inserted");
+      onDocUpdated(updated, "Image inserted — click it to drag or resize");
+      onToolModeChange?.("edit-object");
     } catch (err) {
       onError((err as Error).message);
     } finally {

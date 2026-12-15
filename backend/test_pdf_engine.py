@@ -234,3 +234,40 @@ def test_invoice_column_split_and_transparent_redaction_preserves_lines():
     )
     assert dark_pixels > 15, f"Border line was erased! Only {dark_pixels} dark pixels found."
 
+
+def test_add_image_renders_visible_pixels_and_is_editable():
+    mgr = DocumentManager()
+    session = mgr.create_blank("img_test.pdf")
+
+    # Create a bright red WebP image (tests Pillow normalization + self-contained XObject embedding)
+    img = Image.new("RGB", (120, 80), (235, 30, 30))
+    buf = io.BytesIO()
+    img.save(buf, format="WEBP")
+    webp_bytes = buf.getvalue()
+
+    session.add_image(page_index=0, bbox=[100.0, 120.0, 260.0, 240.0], image_bytes=webp_bytes)
+
+    # 1. Must render visible red pixels at (100..260, 120..226)
+    png = session.render_page(0, dpi=72)
+    rendered = Image.open(io.BytesIO(png)).convert("RGB")
+    red_pixels = sum(
+        1
+        for y in range(130, 210)
+        for x in range(110, 250)
+        if rendered.getpixel((x, y))[0] > 200 and rendered.getpixel((x, y))[1] < 60
+    )
+    assert red_pixels > 5000, f"Inserted image not visible! Only {red_pixels} red pixels found."
+
+    # 2. Must be detected in get_page_elements and cleanly deletable
+    elems = session.get_page_elements(0)
+    assert len(elems["images"]) == 1
+    session.edit_image_object(
+        page_index=0,
+        action="delete",
+        xref=elems["images"][0]["xref"],
+        old_bbox=elems["images"][0]["bbox"],
+    )
+    elems_after = session.get_page_elements(0)
+    assert len(elems_after["images"]) == 0
+
+
