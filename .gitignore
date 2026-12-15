@@ -8,8 +8,10 @@ backend/.pytest_cache/
 frontend/node_modules/
 frontend/dist/
 
-# Tauri / Rust (Phase 5)
+# Tauri / Rust / PyInstaller builds
 src-tauri/target/
+release/
+build_pyinstaller/
 
 # OS / Editor
 .DS_Store
