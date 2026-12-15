@@ -436,7 +436,13 @@ class DocumentSession:
             if page_index < 0 or page_index >= len(doc):
                 raise IndexError("Page index out of range")
             page = doc[page_index]
-            _stamp_image_safe(page, fitz.Rect(bbox), image_bytes, keep_proportion=True)
+            r = fitz.Rect(bbox)
+            w = max(24.0, min(r.width, page.rect.width - 16.0))
+            h = max(24.0, min(r.height, page.rect.height - 16.0))
+            x0 = max(4.0, min(r.x0, page.rect.width - w - 4.0))
+            y0 = max(4.0, min(r.y0, page.rect.height - h - 4.0))
+            clamped = fitz.Rect(x0, y0, x0 + w, y0 + h)
+            _stamp_image_safe(page, clamped, image_bytes, keep_proportion=True)
             self._commit(doc)
         return self.get_info()
 

@@ -170,10 +170,17 @@ export const PageCanvas: React.FC<Props> = ({
 
   const handlePageClick = (e: React.MouseEvent<HTMLDivElement>) => {
     if (!containerRef.current) return;
+    // Ignore synthetic/bubbled clicks from hidden <input type="file"> (clientX=0, clientY=0)
+    if (e.target instanceof HTMLInputElement) return;
+    if (e.clientX === 0 && e.clientY === 0) return;
+
+    const rect = containerRef.current.getBoundingClientRect();
+    const rawX = (e.clientX - rect.left) / scale;
+    const rawY = (e.clientY - rect.top) / scale;
+    const xPt = Math.max(8, Math.min(page.width - 48, rawX));
+    const yPt = Math.max(8, Math.min(page.height - 48, rawY));
+
     if (toolMode === "add-text" && !textEditor) {
-      const rect = containerRef.current.getBoundingClientRect();
-      const xPt = (e.clientX - rect.left) / scale;
-      const yPt = (e.clientY - rect.top) / scale;
       const w = Math.min(220, page.width - xPt - 10);
       const initBox: [number, number, number, number] = [
         xPt,
@@ -195,11 +202,7 @@ export const PageCanvas: React.FC<Props> = ({
         align: "left",
       });
     } else if (toolMode === "add-image") {
-      const rect = containerRef.current.getBoundingClientRect();
-      pendingImagePoint.current = {
-        x: (e.clientX - rect.left) / scale,
-        y: (e.clientY - rect.top) / scale,
-      };
+      pendingImagePoint.current = { x: xPt, y: yPt };
       addImageInputRef.current?.click();
     }
   };
@@ -648,15 +651,17 @@ export const PageCanvas: React.FC<Props> = ({
       <input
         ref={replaceInputRef}
         type="file"
-        accept="image/png,image/jpeg,image/webp"
+        accept="image/png,image/jpeg,image/webp,image/gif,image/bmp"
         style={{ display: "none" }}
+        onClick={(e) => e.stopPropagation()}
         onChange={handleReplaceImageFile}
       />
       <input
         ref={addImageInputRef}
         type="file"
-        accept="image/png,image/jpeg,image/webp"
+        accept="image/png,image/jpeg,image/webp,image/gif,image/bmp"
         style={{ display: "none" }}
+        onClick={(e) => e.stopPropagation()}
         onChange={handleAddImageFile}
       />
     </div>
