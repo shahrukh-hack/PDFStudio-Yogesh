@@ -1,0 +1,18 @@
+# Python
+backend/.venv/
+backend/__pycache__/
+backend/.pytest_cache/
+*.pyc
+
+# Node / Frontend
+frontend/node_modules/
+frontend/dist/
+
+# Tauri / Rust (Phase 5)
+src-tauri/target/
+
+# OS / Editor
+.DS_Store
+Thumbs.db
+.vscode/
+*.log

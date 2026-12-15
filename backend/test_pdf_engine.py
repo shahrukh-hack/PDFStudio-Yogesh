@@ -1,0 +1,182 @@
+from __future__ import annotations
+
+import io
+import time
+
+import pymupdf as fitz
+from fastapi.testclient import TestClient
+from PIL import Image
+
+from main import app
+from pdf_engine import DocumentManager
+
+
+def _make_png_bytes(color=(220, 40, 40), size=(80, 60)) -> bytes:
+    img = Image.new("RGB", size, color)
+    buf = io.BytesIO()
+    img.save(buf, format="PNG")
+    return buf.getvalue()
+
+
+def _make_sample_pdf(num_pages: int = 3, with_image: bool = False) -> bytes:
+    doc = fitz.open()
+    img_bytes = _make_png_bytes() if with_image else None
+    for i in range(num_pages):
+        page = doc.new_page(width=595, height=842)
+        page.insert_text((72, 90), f"Invoice Title - Page {i + 1}", fontsize=18)
+        page.insert_text((72, 140), f"Customer: Acme Corp | Amount: $1,250.00 | Ref #{1000 + i}", fontsize=11)
+        if with_image and i == 0 and img_bytes:
+            page.insert_image(fitz.Rect(72, 220, 232, 340), stream=img_bytes)
+    data = doc.tobytes(deflate=True)
+    doc.close()
+    return data
+
+
+def test_120_page_performance_and_page_operations():
+    t0 = time.perf_counter()
+    pdf_120 = _make_sample_pdf(num_pages=120)
+    mgr = DocumentManager()
+    session = mgr.open_document("big_report_120.pdf", pdf_120)
+
+    info = session.get_info()
+    assert info["page_count"] == 120
+
+    # Render page 87 (0-based 86) & thumbnail
+    png = session.render_page(86, dpi=144)
+    assert png.startswith(b"\x89PNG")
+    thumb = session.render_thumbnail(86)
+    assert thumb.startswith(b"\x89PNG")
+
+    # Search across all 120 pages
+    matches = session.search("Ref #1099")
+    assert len(matches) == 1
+    assert matches[0]["page_index"] == 99
+
+    # Delete 10 pages (pages 10..19)
+    info = session.delete_pages(list(range(10, 20)))
+    assert info["page_count"] == 110
+
+    # Merge a 5-page PDF at the end
+    extra_5 = _make_sample_pdf(num_pages=5)
+    info = session.merge_pdf(extra_5)
+    assert info["page_count"] == 115
+
+    # Add 1 blank page
+    info = session.add_blank_page(insert_at=0)
+    assert info["page_count"] == 116
+
+    # Extract 3 pages
+    extracted_bytes = session.extract_pages([0, 50, 115])
+    with fitz.open(stream=extracted_bytes, filetype="pdf") as ex_doc:
+        assert len(ex_doc) == 3
+
+    # Rotate & reorder
+    info = session.rotate_pages([0], 90)
+    assert info["pages"][0]["rotation"] == 90
+
+    elapsed = time.perf_counter() - t0
+    # Entire 120-page workflow must finish well under 5 seconds
+    assert elapsed < 5.0, f"120-page workflow took too long: {elapsed:.2f}s"
+
+
+def test_direct_inline_text_edit_and_undo_redo():
+    mgr = DocumentManager()
+    session = mgr.open_document("invoice.pdf", _make_sample_pdf(num_pages=2))
+
+    elems = session.get_page_elements(0)
+    assert len(elems["text_blocks"]) >= 2
+
+    target_block = next(b for b in elems["text_blocks"] if "Acme Corp" in b["text"])
+    session.edit_text_block(
+        page_index=0,
+        old_bbox=target_block["bbox"],
+        new_text="Customer: Hyka Technologies | Amount: $2,499.00 | PAID",
+        font_family="sans-serif",
+        font_size=11.0,
+        color_hex="#000000",
+        bold=True,
+    )
+
+    assert len(session.search("Hyka Technologies")) == 1
+    # Page 0 should no longer contain "Acme Corp" (Page 1 still untouched)
+    acme_pages = [m["page_index"] for m in session.search("Acme Corp")]
+    assert 0 not in acme_pages
+    assert 1 in acme_pages
+
+    # Undo restores original text on Page 0
+    session.undo()
+    acme_pages_after_undo = [m["page_index"] for m in session.search("Acme Corp")]
+    assert 0 in acme_pages_after_undo
+    assert len(session.search("Hyka Technologies")) == 0
+
+    # Redo re-applies edited text
+    session.redo()
+    assert len(session.search("Hyka Technologies")) == 1
+
+
+def test_image_object_move_replace_delete():
+    mgr = DocumentManager()
+    session = mgr.open_document("with_logo.pdf", _make_sample_pdf(num_pages=1, with_image=True))
+
+    elems = session.get_page_elements(0)
+    assert len(elems["images"]) == 1
+    img = elems["images"][0]
+
+    # Move & resize
+    new_bbox = [250.0, 300.0, 420.0, 420.0]
+    session.edit_image_object(
+        page_index=0,
+        action="move_resize",
+        xref=img["xref"],
+        old_bbox=img["bbox"],
+        new_bbox=new_bbox,
+    )
+    elems2 = session.get_page_elements(0)
+    assert len(elems2["images"]) == 1
+    moved = elems2["images"][0]
+    assert abs(moved["bbox"][0] - 250.0) < 5.0
+
+    # Replace image
+    green_png = _make_png_bytes(color=(30, 180, 70))
+    session.edit_image_object(
+        page_index=0,
+        action="replace",
+        xref=moved["xref"],
+        old_bbox=moved["bbox"],
+        new_bbox=moved["bbox"],
+        new_image_bytes=green_png,
+    )
+    elems3 = session.get_page_elements(0)
+    assert len(elems3["images"]) == 1
+
+    # Delete image
+    session.edit_image_object(
+        page_index=0,
+        action="delete",
+        xref=elems3["images"][0]["xref"],
+        old_bbox=elems3["images"][0]["bbox"],
+    )
+    elems4 = session.get_page_elements(0)
+    assert len(elems4["images"]) == 0
+
+
+def test_fastapi_endpoints_roundtrip():
+    client = TestClient(app)
+    r = client.get("/api/health")
+    assert r.status_code == 200
+    assert r.json()["status"] == "ok"
+
+    pdf_bytes = _make_sample_pdf(num_pages=4)
+    up = client.post("/api/docs/upload", files={"file": ("demo.pdf", pdf_bytes, "application/pdf")})
+    assert up.status_code == 200
+    doc_id = up.json()["doc_id"]
+    assert up.json()["page_count"] == 4
+
+    # Reorder pages
+    re = client.post(f"/api/docs/{doc_id}/pages/reorder", json={"new_order": [3, 2, 1, 0]})
+    assert re.status_code == 200
+
+    # Download compressed PDF
+    dl = client.get(f"/api/docs/{doc_id}/download?compress=true")
+    assert dl.status_code == 200
+    assert dl.content.startswith(b"%PDF")

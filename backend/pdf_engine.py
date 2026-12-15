@@ -1,0 +1,519 @@
+from __future__ import annotations
+
+import html as html_lib
+import uuid
+from dataclasses import dataclass, field
+from typing import Any
+
+import pymupdf as fitz  # PyMuPDF
+
+
+MAX_UNDO_HISTORY = 25
+
+
+def _int_color_to_hex(color_int: int) -> str:
+    r = (color_int >> 16) & 255
+    g = (color_int >> 8) & 255
+    b = color_int & 255
+    return f"#{r:02x}{g:02x}{b:02x}"
+
+
+def _hex_to_rgb_float(color_hex: str) -> tuple[float, float, float]:
+    h = color_hex.strip().lstrip("#")
+    if len(h) == 3:
+        h = "".join(c * 2 for c in h)
+    if len(h) != 6:
+        return (1.0, 1.0, 1.0)
+    return (
+        int(h[0:2], 16) / 255.0,
+        int(h[2:4], 16) / 255.0,
+        int(h[4:6], 16) / 255.0,
+    )
+
+
+def _map_font_family(font_name: str) -> str:
+    low = (font_name or "").lower()
+    if any(k in low for k in ("courier", "mono", "consolas", "code")):
+        return "monospace"
+    if any(k in low for k in ("times", "serif", "georgia", "garamond", "cambria")):
+        return "serif"
+    return "sans-serif"
+
+
+@dataclass
+class DocumentSession:
+    doc_id: str
+    filename: str
+    pdf_bytes: bytes
+    version: int = 1
+    undo_stack: list[bytes] = field(default_factory=list)
+    redo_stack: list[bytes] = field(default_factory=list)
+
+    def _open(self) -> fitz.Document:
+        return fitz.open(stream=self.pdf_bytes, filetype="pdf")
+
+    def _commit(self, doc: fitz.Document, push_undo: bool = True) -> None:
+        if push_undo:
+            self.undo_stack.append(self.pdf_bytes)
+            if len(self.undo_stack) > MAX_UNDO_HISTORY:
+                self.undo_stack.pop(0)
+            self.redo_stack.clear()
+        self.pdf_bytes = doc.tobytes(garbage=1, deflate=True)
+        self.version += 1
+
+    def get_info(self) -> dict[str, Any]:
+        with self._open() as doc:
+            pages = []
+            for idx in range(len(doc)):
+                page = doc[idx]
+                rect = page.rect
+                pages.append(
+                    {
+                        "index": idx,
+                        "width": round(rect.width, 2),
+                        "height": round(rect.height, 2),
+                        "rotation": page.rotation,
+                    }
+                )
+            return {
+                "doc_id": self.doc_id,
+                "filename": self.filename,
+                "page_count": len(doc),
+                "version": self.version,
+                "can_undo": len(self.undo_stack) > 0,
+                "can_redo": len(self.redo_stack) > 0,
+                "file_size": len(self.pdf_bytes),
+                "pages": pages,
+            }
+
+    def render_page(self, page_index: int, dpi: int = 144) -> bytes:
+        dpi = max(36, min(dpi, 300))
+        with self._open() as doc:
+            if page_index < 0 or page_index >= len(doc):
+                raise IndexError("Page index out of range")
+            page = doc[page_index]
+            scale = dpi / 72.0
+            pix = page.get_pixmap(matrix=fitz.Matrix(scale, scale), alpha=False)
+            return pix.tobytes("png")
+
+    def render_thumbnail(self, page_index: int, target_width: int = 180) -> bytes:
+        target_width = max(60, min(target_width, 400))
+        with self._open() as doc:
+            if page_index < 0 or page_index >= len(doc):
+                raise IndexError("Page index out of range")
+            page = doc[page_index]
+            scale = target_width / max(page.rect.width, 1.0)
+            pix = page.get_pixmap(matrix=fitz.Matrix(scale, scale), alpha=False)
+            return pix.tobytes("png")
+
+    def get_page_elements(self, page_index: int) -> dict[str, Any]:
+        with self._open() as doc:
+            if page_index < 0 or page_index >= len(doc):
+                raise IndexError("Page index out of range")
+            page = doc[page_index]
+            rect = page.rect
+
+            text_blocks: list[dict[str, Any]] = []
+            raw_dict = page.get_text("dict", flags=fitz.TEXTFLAGS_TEXT)
+            for b_idx, block in enumerate(raw_dict.get("blocks", [])):
+                if block.get("type") != 0:
+                    continue
+                lines_text: list[str] = []
+                spans_meta: list[dict[str, Any]] = []
+                for line in block.get("lines", []):
+                    line_str = "".join(s.get("text", "") for s in line.get("spans", []))
+                    if line_str.strip():
+                        lines_text.append(line_str)
+                    for span in line.get("spans", []):
+                        if span.get("text", "").strip():
+                            spans_meta.append(span)
+                full_text = "\n".join(lines_text).strip()
+                if not full_text:
+                    continue
+
+                # Pick dominant span style (first non-empty span or longest span)
+                dom = max(spans_meta, key=lambda s: len(s.get("text", ""))) if spans_meta else {}
+                flags = int(dom.get("flags", 0))
+                font_raw = str(dom.get("font", "Helvetica"))
+                is_bold = bool(flags & 16) or ("bold" in font_raw.lower())
+                is_italic = bool(flags & 2) or ("italic" in font_raw.lower() or "oblique" in font_raw.lower())
+                size = round(float(dom.get("size", 11.0)), 1)
+                color_hex = _int_color_to_hex(int(dom.get("color", 0)))
+
+                bbox = [round(float(v), 2) for v in block["bbox"]]
+                text_blocks.append(
+                    {
+                        "id": f"txt-{page_index}-{b_idx}",
+                        "bbox": bbox,
+                        "text": full_text,
+                        "font": font_raw,
+                        "font_family": _map_font_family(font_raw),
+                        "size": size,
+                        "color": color_hex,
+                        "bold": is_bold,
+                        "italic": is_italic,
+                    }
+                )
+
+            images: list[dict[str, Any]] = []
+            seen_keys: set[tuple[int, float, float, float, float]] = set()
+            for img_idx, info in enumerate(page.get_image_info(xrefs=True)):
+                bbox_raw = info.get("bbox")
+                if not bbox_raw:
+                    continue
+                bbox = [round(float(v), 2) for v in bbox_raw]
+                xref = int(info.get("xref", 0))
+                key = (xref, bbox[0], bbox[1], bbox[2], bbox[3])
+                if key in seen_keys:
+                    continue
+                seen_keys.add(key)
+                if (bbox[2] - bbox[0]) < 4 or (bbox[3] - bbox[1]) < 4:
+                    continue
+                img_w = int(info.get("width", 0))
+                img_h = int(info.get("height", 0))
+                # Skip 1x1 dummy placeholder images left behind by PyMuPDF delete_image()
+                if img_w <= 1 and img_h <= 1:
+                    continue
+                images.append(
+                    {
+                        "id": f"img-{page_index}-{img_idx}-{xref}",
+                        "xref": xref,
+                        "bbox": bbox,
+                        "width": img_w,
+                        "height": img_h,
+                    }
+                )
+
+            return {
+                "page_index": page_index,
+                "width": round(rect.width, 2),
+                "height": round(rect.height, 2),
+                "text_blocks": text_blocks,
+                "images": images,
+            }
+
+    def edit_text_block(
+        self,
+        page_index: int,
+        old_bbox: list[float],
+        new_text: str,
+        new_bbox: list[float] | None = None,
+        font_family: str = "sans-serif",
+        font_size: float = 11.0,
+        color_hex: str = "#000000",
+        bold: bool = False,
+        italic: bool = False,
+        align: str = "left",
+        bg_color: str = "#ffffff",
+    ) -> dict[str, Any]:
+        with self._open() as doc:
+            if page_index < 0 or page_index >= len(doc):
+                raise IndexError("Page index out of range")
+            page = doc[page_index]
+
+            # 1. Cleanly redact old text area without destroying underlying images
+            redact_rect = fitz.Rect(old_bbox)
+            # Slight padding so descenders/ascenders don't leave artifacts
+            redact_rect = fitz.Rect(
+                max(0, redact_rect.x0 - 1.0),
+                max(0, redact_rect.y0 - 1.0),
+                min(page.rect.width, redact_rect.x1 + 1.0),
+                min(page.rect.height, redact_rect.y1 + 1.0),
+            )
+            fill_rgb = _hex_to_rgb_float(bg_color)
+            page.add_redact_annot(redact_rect, fill=fill_rgb)
+            page.apply_redactions(
+                images=fitz.PDF_REDACT_IMAGE_NONE,
+                graphics=fitz.PDF_REDACT_LINE_ART_NONE,
+            )
+
+            # 2. Insert replacement text with automatic line wrapping / reflow
+            if new_text.strip():
+                target = fitz.Rect(new_bbox if new_bbox else old_bbox)
+                # Ensure minimum height so single-line edits never clip
+                min_h = max(target.height, font_size * 1.45)
+                target = fitz.Rect(
+                    target.x0,
+                    target.y0,
+                    max(target.x1, target.x0 + 24.0),
+                    min(page.rect.height, target.y0 + min_h + 4.0),
+                )
+                self._insert_styled_html(
+                    page=page,
+                    rect=target,
+                    text=new_text,
+                    font_family=font_family,
+                    font_size=font_size,
+                    color_hex=color_hex,
+                    bold=bold,
+                    italic=italic,
+                    align=align,
+                )
+
+            self._commit(doc)
+        return self.get_info()
+
+    def add_text_box(
+        self,
+        page_index: int,
+        bbox: list[float],
+        text: str,
+        font_family: str = "sans-serif",
+        font_size: float = 12.0,
+        color_hex: str = "#000000",
+        bold: bool = False,
+        italic: bool = False,
+        align: str = "left",
+    ) -> dict[str, Any]:
+        with self._open() as doc:
+            if page_index < 0 or page_index >= len(doc):
+                raise IndexError("Page index out of range")
+            page = doc[page_index]
+            rect = fitz.Rect(bbox)
+            self._insert_styled_html(
+                page=page,
+                rect=rect,
+                text=text,
+                font_family=font_family,
+                font_size=font_size,
+                color_hex=color_hex,
+                bold=bold,
+                italic=italic,
+                align=align,
+            )
+            self._commit(doc)
+        return self.get_info()
+
+    def _insert_styled_html(
+        self,
+        page: fitz.Page,
+        rect: fitz.Rect,
+        text: str,
+        font_family: str,
+        font_size: float,
+        color_hex: str,
+        bold: bool,
+        italic: bool,
+        align: str,
+    ) -> None:
+        safe_family = font_family if font_family in ("sans-serif", "serif", "monospace") else "sans-serif"
+        safe_align = align if align in ("left", "center", "right", "justify") else "left"
+        weight = "bold" if bold else "normal"
+        style = "italic" if italic else "normal"
+        escaped_lines = "<br/>".join(html_lib.escape(line) for line in text.splitlines())
+        css = (
+            f"body {{ margin: 0; padding: 0; font-family: {safe_family}; "
+            f"font-size: {font_size}pt; color: {color_hex}; "
+            f"font-weight: {weight}; font-style: {style}; "
+            f"text-align: {safe_align}; line-height: 1.25; }}"
+        )
+        html_doc = f"<div>{escaped_lines}</div>"
+        spare, _ = page.insert_htmlbox(rect, html_doc, css=css, scale_low=0.8)
+        if spare < 0:
+            # Expand vertically if text was longer than original box
+            expanded = fitz.Rect(rect.x0, rect.y0, rect.x1, min(page.rect.height - 8, rect.y1 + 120))
+            page.insert_htmlbox(expanded, html_doc, css=css, scale_low=0.8)
+
+    def edit_image_object(
+        self,
+        page_index: int,
+        action: str,
+        xref: int,
+        old_bbox: list[float],
+        new_bbox: list[float] | None = None,
+        new_image_bytes: bytes | None = None,
+    ) -> dict[str, Any]:
+        with self._open() as doc:
+            if page_index < 0 or page_index >= len(doc):
+                raise IndexError("Page index out of range")
+            page = doc[page_index]
+
+            extracted_bytes: bytes | None = None
+            if action == "move_resize":
+                if xref > 0:
+                    extracted = doc.extract_image(xref)
+                    if extracted and extracted.get("image"):
+                        extracted_bytes = extracted["image"]
+                if not extracted_bytes:
+                    # Fallback: clip existing region as high-res PNG
+                    pix = page.get_pixmap(clip=fitz.Rect(old_bbox), matrix=fitz.Matrix(2, 2))
+                    extracted_bytes = pix.tobytes("png")
+
+            # Remove original image from page
+            removed = False
+            if xref > 0:
+                try:
+                    page.delete_image(xref)
+                    removed = True
+                except Exception:
+                    removed = False
+            if not removed:
+                page.add_redact_annot(fitz.Rect(old_bbox), fill=(1, 1, 1))
+                page.apply_redactions(text=fitz.PDF_REDACT_TEXT_NONE)
+
+            if action == "move_resize" and extracted_bytes and new_bbox:
+                page.insert_image(fitz.Rect(new_bbox), stream=extracted_bytes, keep_proportion=False)
+            elif action == "replace" and new_image_bytes:
+                target = fitz.Rect(new_bbox if new_bbox else old_bbox)
+                page.insert_image(target, stream=new_image_bytes, keep_proportion=True)
+            elif action == "delete":
+                pass
+            else:
+                raise ValueError(f"Unsupported or incomplete image action: {action}")
+
+            self._commit(doc)
+        return self.get_info()
+
+    def add_image(self, page_index: int, bbox: list[float], image_bytes: bytes) -> dict[str, Any]:
+        with self._open() as doc:
+            if page_index < 0 or page_index >= len(doc):
+                raise IndexError("Page index out of range")
+            page = doc[page_index]
+            page.insert_image(fitz.Rect(bbox), stream=image_bytes, keep_proportion=True)
+            self._commit(doc)
+        return self.get_info()
+
+    def merge_pdf(self, other_bytes: bytes, insert_at: int | None = None) -> dict[str, Any]:
+        with self._open() as doc, fitz.open(stream=other_bytes, filetype="pdf") as other:
+            if insert_at is None or insert_at < 0 or insert_at > len(doc):
+                insert_at = len(doc)
+            doc.insert_pdf(other, start_at=insert_at)
+            self._commit(doc)
+        return self.get_info()
+
+    def extract_pages(self, page_indices: list[int]) -> bytes:
+        with self._open() as doc:
+            valid = [i for i in page_indices if 0 <= i < len(doc)]
+            if not valid:
+                raise ValueError("No valid pages selected for extraction")
+            out = fitz.open()
+            for idx in valid:
+                out.insert_pdf(doc, from_page=idx, to_page=idx)
+            data = out.tobytes(garbage=3, deflate=True)
+            out.close()
+            return data
+
+    def add_blank_page(
+        self, insert_at: int | None = None, width: float | None = None, height: float | None = None
+    ) -> dict[str, Any]:
+        with self._open() as doc:
+            if insert_at is None or insert_at < 0 or insert_at > len(doc):
+                insert_at = len(doc)
+            if width is None or height is None:
+                if len(doc) > 0:
+                    ref_idx = min(max(insert_at - 1, 0), len(doc) - 1)
+                    ref_rect = doc[ref_idx].rect
+                    width = ref_rect.width
+                    height = ref_rect.height
+                else:
+                    width, height = 595.0, 842.0  # A4
+            doc.new_page(pno=insert_at, width=width, height=height)
+            self._commit(doc)
+        return self.get_info()
+
+    def delete_pages(self, page_indices: list[int]) -> dict[str, Any]:
+        with self._open() as doc:
+            unique_sorted = sorted({i for i in page_indices if 0 <= i < len(doc)}, reverse=True)
+            if not unique_sorted:
+                raise ValueError("No valid pages to delete")
+            if len(unique_sorted) >= len(doc):
+                raise ValueError("Cannot delete all pages in a document")
+            for idx in unique_sorted:
+                doc.delete_page(idx)
+            self._commit(doc)
+        return self.get_info()
+
+    def rotate_pages(self, page_indices: list[int], angle: int) -> dict[str, Any]:
+        if angle % 90 != 0:
+            raise ValueError("Rotation angle must be a multiple of 90")
+        with self._open() as doc:
+            for idx in page_indices:
+                if 0 <= idx < len(doc):
+                    page = doc[idx]
+                    page.set_rotation((page.rotation + angle) % 360)
+            self._commit(doc)
+        return self.get_info()
+
+    def reorder_pages(self, new_order: list[int]) -> dict[str, Any]:
+        with self._open() as doc:
+            if len(new_order) != len(doc) or set(new_order) != set(range(len(doc))):
+                raise ValueError("new_order must be a permutation of all page indices")
+            doc.select(new_order)
+            self._commit(doc)
+        return self.get_info()
+
+    def search(self, query: str, max_results: int = 200) -> list[dict[str, Any]]:
+        q = query.strip()
+        if not q:
+            return []
+        results: list[dict[str, Any]] = []
+        with self._open() as doc:
+            for idx in range(len(doc)):
+                page = doc[idx]
+                rects = page.search_for(q)
+                if rects:
+                    results.append(
+                        {
+                            "page_index": idx,
+                            "count": len(rects),
+                            "rects": [[round(r.x0, 2), round(r.y0, 2), round(r.x1, 2), round(r.y1, 2)] for r in rects],
+                        }
+                    )
+                    if sum(r["count"] for r in results) >= max_results:
+                        break
+        return results
+
+    def undo(self) -> dict[str, Any]:
+        if not self.undo_stack:
+            return self.get_info()
+        self.redo_stack.append(self.pdf_bytes)
+        self.pdf_bytes = self.undo_stack.pop()
+        self.version += 1
+        return self.get_info()
+
+    def redo(self) -> dict[str, Any]:
+        if not self.redo_stack:
+            return self.get_info()
+        self.undo_stack.append(self.pdf_bytes)
+        self.pdf_bytes = self.redo_stack.pop()
+        self.version += 1
+        return self.get_info()
+
+    def export_pdf(self, compress: bool = False) -> bytes:
+        if not compress:
+            return self.pdf_bytes
+        with self._open() as doc:
+            return doc.tobytes(garbage=4, deflate=True, clean=True)
+
+
+class DocumentManager:
+    def __init__(self) -> None:
+        self._sessions: dict[str, DocumentSession] = {}
+
+    def open_document(self, filename: str, pdf_bytes: bytes) -> DocumentSession:
+        # Validate PDF opens cleanly
+        with fitz.open(stream=pdf_bytes, filetype="pdf") as doc:
+            if len(doc) == 0:
+                raise ValueError("PDF has 0 pages")
+        doc_id = uuid.uuid4().hex[:12]
+        session = DocumentSession(doc_id=doc_id, filename=filename, pdf_bytes=pdf_bytes)
+        self._sessions[doc_id] = session
+        return session
+
+    def create_blank(self, filename: str = "Untitled.pdf") -> DocumentSession:
+        doc = fitz.open()
+        doc.new_page(width=595, height=842)
+        data = doc.tobytes(deflate=True)
+        doc.close()
+        return self.open_document(filename, data)
+
+    def get(self, doc_id: str) -> DocumentSession:
+        if doc_id not in self._sessions:
+            raise KeyError(f"Document not found: {doc_id}")
+        return self._sessions[doc_id]
+
+    def close(self, doc_id: str) -> None:
+        self._sessions.pop(doc_id, None)
+
+    def list_docs(self) -> list[dict[str, Any]]:
+        return [s.get_info() for s in self._sessions.values()]

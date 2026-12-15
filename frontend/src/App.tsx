@@ -1,0 +1,673 @@
+import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import {
+  BoxSelect,
+  Download,
+  FilePlus,
+  FileText,
+  FileUp,
+  FolderOpen,
+  Hand,
+  ImagePlus,
+  Minimize2,
+  Plus,
+  Redo2,
+  RotateCw,
+  Scissors,
+  Search,
+  Trash2,
+  Type,
+  Undo2,
+  X,
+  ZoomIn,
+  ZoomOut,
+} from "lucide-react";
+import {
+  addBlankPage,
+  closeDoc,
+  createBlankPdf,
+  deletePages,
+  downloadUrl,
+  extractPages,
+  mergePdf,
+  redoDoc,
+  reorderPages,
+  rotatePages,
+  searchDoc,
+  undoDoc,
+  uploadPdf,
+} from "./api";
+import { PageCanvas } from "./components/PageCanvas";
+import { ThumbnailSidebar } from "./components/ThumbnailSidebar";
+import { DocInfo, SearchMatch, ToolMode } from "./types";
+
+function formatBytes(bytes: number): string {
+  if (bytes < 1024) return `${bytes} B`;
+  if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(1)} KB`;
+  return `${(bytes / (1024 * 1024)).toFixed(2)} MB`;
+}
+
+const TOOL_HINTS: Record<ToolMode, string> = {
+  view: "Scroll, zoom, search, or select pages in the sidebar.",
+  "edit-text": "Click any highlighted text block on a page to edit it directly like a document.",
+  "add-text": "Click anywhere on a page to place a new text box.",
+  "edit-object": "Click any highlighted image/object to drag, resize, replace, or delete it.",
+  "add-image": "Click anywhere on a page to insert an image, logo, or signature.",
+};
+
+export const App: React.FC = () => {
+  const [docs, setDocs] = useState<DocInfo[]>([]);
+  const [activeDocId, setActiveDocId] = useState<string | null>(null);
+  const [toolMode, setToolMode] = useState<ToolMode>("view");
+  const [zoom, setZoom] = useState<number>(100);
+  const [selectedPages, setSelectedPages] = useState<Set<number>>(new Set([0]));
+  const [lastSelectedPage, setLastSelectedPage] = useState<number>(0);
+  const [activePage, setActivePage] = useState<number>(0);
+  const [jumpInput, setJumpInput] = useState<string>("1");
+
+  const [searchQuery, setSearchQuery] = useState<string>("");
+  const [searchMatches, setSearchMatches] = useState<SearchMatch[]>([]);
+  const [toast, setToast] = useState<{ msg: string; error?: boolean } | null>(null);
+
+  const openInputRef = useRef<HTMLInputElement | null>(null);
+  const mergeInputRef = useRef<HTMLInputElement | null>(null);
+  const pageRefs = useRef<Map<number, HTMLDivElement>>(new Map());
+
+  const activeDoc = useMemo(
+    () => docs.find((d) => d.doc_id === activeDocId) ?? null,
+    [docs, activeDocId]
+  );
+
+  const showToast = useCallback((msg: string, error = false) => {
+    setToast({ msg, error });
+  }, []);
+
+  useEffect(() => {
+    if (!toast) return;
+    const t = setTimeout(() => setToast(null), 3200);
+    return () => clearTimeout(t);
+  }, [toast]);
+
+  const updateDocInList = useCallback(
+    (updated: DocInfo, msg?: string) => {
+      setDocs((prev) => prev.map((d) => (d.doc_id === updated.doc_id ? updated : d)));
+      setSelectedPages((prev) => {
+        const next = new Set<number>();
+        prev.forEach((p) => {
+          if (p < updated.page_count) next.add(p);
+        });
+        if (next.size === 0 && updated.page_count > 0) next.add(0);
+        return next;
+      });
+      if (msg) showToast(msg);
+    },
+    [showToast]
+  );
+
+  const handleOpenFiles = async (files: FileList | null) => {
+    if (!files || files.length === 0) return;
+    for (const file of Array.from(files)) {
+      try {
+        const info = await uploadPdf(file);
+        setDocs((prev) => [...prev, info]);
+        setActiveDocId(info.doc_id);
+        setSelectedPages(new Set([0]));
+        setActivePage(0);
+        setJumpInput("1");
+        setSearchMatches([]);
+        showToast(`Opened ${info.filename} (${info.page_count} pages)`);
+      } catch (err) {
+        showToast((err as Error).message, true);
+      }
+    }
+  };
+
+  const handleCreateBlank = async () => {
+    try {
+      const info = await createBlankPdf(`Document_${docs.length + 1}.pdf`);
+      setDocs((prev) => [...prev, info]);
+      setActiveDocId(info.doc_id);
+      setSelectedPages(new Set([0]));
+      setActivePage(0);
+      setJumpInput("1");
+      showToast("Created new blank PDF");
+    } catch (err) {
+      showToast((err as Error).message, true);
+    }
+  };
+
+  const handleCloseTab = async (docId: string, e: React.MouseEvent) => {
+    e.stopPropagation();
+    await closeDoc(docId).catch(() => {});
+    setDocs((prev) => {
+      const next = prev.filter((d) => d.doc_id !== docId);
+      if (activeDocId === docId) {
+        setActiveDocId(next.length > 0 ? next[next.length - 1].doc_id : null);
+      }
+      return next;
+    });
+  };
+
+  const handleMergeFile = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    e.target.value = "";
+    if (!file || !activeDoc) return;
+    try {
+      const updated = await mergePdf(activeDoc.doc_id, file);
+      updateDocInList(updated, `Merged ${file.name} (${updated.page_count} pages total)`);
+    } catch (err) {
+      showToast((err as Error).message, true);
+    }
+  };
+
+  const handleExtractSelected = async () => {
+    if (!activeDoc || selectedPages.size === 0) return;
+    const sorted = Array.from(selectedPages).sort((a, b) => a - b);
+    try {
+      const blob = await extractPages(activeDoc.doc_id, sorted);
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement("a");
+      a.href = url;
+      a.download = `${activeDoc.filename.replace(/\.pdf$/i, "")}_pages_${sorted
+        .map((p) => p + 1)
+        .join("-")}.pdf`;
+      a.click();
+      URL.revokeObjectURL(url);
+      showToast(`Extracted ${sorted.length} page(s)`);
+    } catch (err) {
+      showToast((err as Error).message, true);
+    }
+  };
+
+  const handleAddBlank = async () => {
+    if (!activeDoc) return;
+    try {
+      const updated = await addBlankPage(activeDoc.doc_id, activePage + 1);
+      updateDocInList(updated, `Inserted blank page at #${activePage + 2}`);
+    } catch (err) {
+      showToast((err as Error).message, true);
+    }
+  };
+
+  const handleRotateSelected = async () => {
+    if (!activeDoc || selectedPages.size === 0) return;
+    const pages = Array.from(selectedPages);
+    try {
+      const updated = await rotatePages(activeDoc.doc_id, pages, 90);
+      updateDocInList(updated, `Rotated ${pages.length} page(s)`);
+    } catch (err) {
+      showToast((err as Error).message, true);
+    }
+  };
+
+  const handleDeleteSelected = async () => {
+    if (!activeDoc || selectedPages.size === 0) return;
+    if (selectedPages.size >= activeDoc.page_count) {
+      showToast("Cannot delete all pages in a document", true);
+      return;
+    }
+    const pages = Array.from(selectedPages);
+    try {
+      const updated = await deletePages(activeDoc.doc_id, pages);
+      updateDocInList(updated, `Deleted ${pages.length} page(s)`);
+    } catch (err) {
+      showToast((err as Error).message, true);
+    }
+  };
+
+  const handleReorder = async (fromIndex: number, toIndex: number) => {
+    if (!activeDoc) return;
+    const order = activeDoc.pages.map((p) => p.index);
+    const [moved] = order.splice(fromIndex, 1);
+    order.splice(toIndex, 0, moved);
+    try {
+      const updated = await reorderPages(activeDoc.doc_id, order);
+      updateDocInList(updated, `Moved page ${fromIndex + 1} → ${toIndex + 1}`);
+    } catch (err) {
+      showToast((err as Error).message, true);
+    }
+  };
+
+  const handleUndo = useCallback(async () => {
+    if (!activeDoc || !activeDoc.can_undo) return;
+    try {
+      const updated = await undoDoc(activeDoc.doc_id);
+      updateDocInList(updated, "Undid last change");
+    } catch (err) {
+      showToast((err as Error).message, true);
+    }
+  }, [activeDoc, updateDocInList, showToast]);
+
+  const handleRedo = useCallback(async () => {
+    if (!activeDoc || !activeDoc.can_redo) return;
+    try {
+      const updated = await redoDoc(activeDoc.doc_id);
+      updateDocInList(updated, "Redid change");
+    } catch (err) {
+      showToast((err as Error).message, true);
+    }
+  }, [activeDoc, updateDocInList, showToast]);
+
+  // Keyboard shortcuts: Ctrl+Z / Ctrl+Y
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => {
+      if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "z" && !e.shiftKey) {
+        if ((e.target as HTMLElement)?.tagName === "TEXTAREA") return;
+        e.preventDefault();
+        handleUndo();
+      } else if (
+        ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "y") ||
+        ((e.ctrlKey || e.metaKey) && e.shiftKey && e.key.toLowerCase() === "z")
+      ) {
+        if ((e.target as HTMLElement)?.tagName === "TEXTAREA") return;
+        e.preventDefault();
+        handleRedo();
+      }
+    };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, [handleUndo, handleRedo]);
+
+  const handleSelectPage = (index: number, e: React.MouseEvent) => {
+    if (e.shiftKey) {
+      const start = Math.min(lastSelectedPage, index);
+      const end = Math.max(lastSelectedPage, index);
+      const next = new Set<number>(selectedPages);
+      for (let i = start; i <= end; i++) next.add(i);
+      setSelectedPages(next);
+    } else if (e.ctrlKey || e.metaKey) {
+      const next = new Set<number>(selectedPages);
+      if (next.has(index)) {
+        if (next.size > 1) next.delete(index);
+      } else {
+        next.add(index);
+      }
+      setSelectedPages(next);
+      setLastSelectedPage(index);
+    } else {
+      setSelectedPages(new Set([index]));
+      setLastSelectedPage(index);
+    }
+  };
+
+  const jumpToPage = useCallback((index: number) => {
+    const el = pageRefs.current.get(index);
+    if (el) {
+      el.scrollIntoView({ behavior: "smooth", block: "start" });
+      setActivePage(index);
+      setJumpInput(String(index + 1));
+    }
+  }, []);
+
+  const handleSearch = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!activeDoc) return;
+    if (!searchQuery.trim()) {
+      setSearchMatches([]);
+      return;
+    }
+    try {
+      const matches = await searchDoc(activeDoc.doc_id, searchQuery);
+      setSearchMatches(matches);
+      if (matches.length > 0) {
+        jumpToPage(matches[0].page_index);
+        const total = matches.reduce((sum, m) => sum + m.count, 0);
+        showToast(`Found ${total} match(es) across ${matches.length} page(s)`);
+      } else {
+        showToast("No matches found");
+      }
+    } catch (err) {
+      showToast((err as Error).message, true);
+    }
+  };
+
+  const searchRectsByPage = useMemo(() => {
+    const map = new Map<number, [number, number, number, number][]>();
+    for (const m of searchMatches) {
+      map.set(m.page_index, m.rects);
+    }
+    return map;
+  }, [searchMatches]);
+
+  const registerPageRef = useCallback((idx: number, el: HTMLDivElement | null) => {
+    if (el) pageRefs.current.set(idx, el);
+    else pageRefs.current.delete(idx);
+  }, []);
+
+  const handlePageVisible = useCallback((idx: number) => {
+    setActivePage(idx);
+    setJumpInput(String(idx + 1));
+  }, []);
+
+  return (
+    <div
+      className="studio-root"
+      onDragOver={(e) => e.preventDefault()}
+      onDrop={(e) => {
+        e.preventDefault();
+        if (e.dataTransfer.files?.length) {
+          handleOpenFiles(e.dataTransfer.files);
+        }
+      }}
+    >
+      {/* Top Multi-Document Tab Bar */}
+      <header className="tabs-bar">
+        <div className="brand-pill">
+          <FileText size={16} /> PDF Studio
+        </div>
+
+        {docs.map((doc) => (
+          <div
+            key={doc.doc_id}
+            className={`doc-tab ${doc.doc_id === activeDocId ? "active" : ""}`}
+            onClick={() => {
+              setActiveDocId(doc.doc_id);
+              setSelectedPages(new Set([0]));
+              setActivePage(0);
+              setJumpInput("1");
+              setSearchMatches([]);
+            }}
+          >
+            <span className="doc-tab-name" title={doc.filename}>
+              {doc.filename}
+            </span>
+            <button
+              className="tab-close"
+              onClick={(e) => handleCloseTab(doc.doc_id, e)}
+              title="Close tab"
+            >
+              <X size={13} />
+            </button>
+          </div>
+        ))}
+
+        <button className="btn sm" onClick={() => openInputRef.current?.click()} title="Open PDF">
+          <Plus size={14} />
+        </button>
+      </header>
+
+      {/* PDF-XChange-Style Ribbon Toolbar */}
+      <div className="ribbon">
+        {/* File Group */}
+        <div className="ribbon-group">
+          <button className="btn primary" onClick={() => openInputRef.current?.click()}>
+            <FolderOpen size={14} /> Open
+          </button>
+          <button className="btn" onClick={handleCreateBlank} title="New blank PDF">
+            <FilePlus size={14} /> New
+          </button>
+          <button
+            className="btn"
+            disabled={!activeDoc}
+            onClick={() => activeDoc && window.open(downloadUrl(activeDoc.doc_id, false), "_blank")}
+            title="Save / Download edited PDF"
+          >
+            <Download size={14} /> Save
+          </button>
+          <button
+            className="btn"
+            disabled={!activeDoc}
+            onClick={() => activeDoc && window.open(downloadUrl(activeDoc.doc_id, true), "_blank")}
+            title="Save compressed & cleaned PDF"
+          >
+            <Minimize2 size={14} /> Compress
+          </button>
+        </div>
+
+        {/* History Group */}
+        <div className="ribbon-group">
+          <button
+            className="btn"
+            disabled={!activeDoc?.can_undo}
+            onClick={handleUndo}
+            title="Undo (Ctrl+Z)"
+          >
+            <Undo2 size={14} />
+          </button>
+          <button
+            className="btn"
+            disabled={!activeDoc?.can_redo}
+            onClick={handleRedo}
+            title="Redo (Ctrl+Y)"
+          >
+            <Redo2 size={14} />
+          </button>
+        </div>
+
+        {/* Editing Tools Group */}
+        <div className="ribbon-group">
+          <button
+            className={`btn ${toolMode === "view" ? "active" : ""}`}
+            onClick={() => setToolMode("view")}
+            title="View / Scroll Mode"
+          >
+            <Hand size={14} /> View
+          </button>
+          <button
+            className={`btn ${toolMode === "edit-text" ? "active" : ""}`}
+            disabled={!activeDoc}
+            onClick={() => setToolMode("edit-text")}
+            title="Edit existing PDF text directly"
+          >
+            <Type size={14} /> Edit Text
+          </button>
+          <button
+            className={`btn ${toolMode === "add-text" ? "active" : ""}`}
+            disabled={!activeDoc}
+            onClick={() => setToolMode("add-text")}
+            title="Add new text box"
+          >
+            <Plus size={14} /> Add Text
+          </button>
+          <button
+            className={`btn ${toolMode === "edit-object" ? "active" : ""}`}
+            disabled={!activeDoc}
+            onClick={() => setToolMode("edit-object")}
+            title="Move, resize, replace or delete images & objects"
+          >
+            <BoxSelect size={14} /> Edit Objects
+          </button>
+          <button
+            className={`btn ${toolMode === "add-image" ? "active" : ""}`}
+            disabled={!activeDoc}
+            onClick={() => setToolMode("add-image")}
+            title="Insert an image, logo, or signature"
+          >
+            <ImagePlus size={14} /> Add Image
+          </button>
+        </div>
+
+        {/* Page Actions Group */}
+        <div className="ribbon-group">
+          <button
+            className="btn"
+            disabled={!activeDoc}
+            onClick={() => mergeInputRef.current?.click()}
+            title="Merge another PDF into this document"
+          >
+            <FileUp size={14} /> Merge
+          </button>
+          <button
+            className="btn"
+            disabled={!activeDoc || selectedPages.size === 0}
+            onClick={handleExtractSelected}
+            title="Extract selected pages into a new PDF"
+          >
+            <Scissors size={14} /> Extract
+          </button>
+          <button
+            className="btn"
+            disabled={!activeDoc || selectedPages.size === 0}
+            onClick={handleRotateSelected}
+            title="Rotate selected pages 90°"
+          >
+            <RotateCw size={14} /> Rotate
+          </button>
+          <button
+            className="btn danger"
+            disabled={!activeDoc || selectedPages.size === 0 || selectedPages.size >= activeDoc.page_count}
+            onClick={handleDeleteSelected}
+            title="Delete selected pages"
+          >
+            <Trash2 size={14} /> Delete
+          </button>
+        </div>
+
+        {/* Zoom & Navigation Group */}
+        <div className="ribbon-group">
+          <button
+            className="btn sm"
+            disabled={!activeDoc}
+            onClick={() => setZoom((z) => Math.max(40, z - 15))}
+            title="Zoom Out"
+          >
+            <ZoomOut size={14} />
+          </button>
+          <span style={{ minWidth: 42, textAlign: "center", fontSize: 12 }}>{zoom}%</span>
+          <button
+            className="btn sm"
+            disabled={!activeDoc}
+            onClick={() => setZoom((z) => Math.min(250, z + 15))}
+            title="Zoom In"
+          >
+            <ZoomIn size={14} />
+          </button>
+
+          {activeDoc && (
+            <form
+              onSubmit={(e) => {
+                e.preventDefault();
+                const n = Number(jumpInput);
+                if (!Number.isNaN(n) && n >= 1 && n <= activeDoc.page_count) {
+                  jumpToPage(n - 1);
+                }
+              }}
+              style={{ display: "flex", alignItems: "center", gap: 4, marginLeft: 6 }}
+            >
+              <input
+                className="page-jump-input"
+                value={jumpInput}
+                onChange={(e) => setJumpInput(e.target.value)}
+                title="Jump to page number"
+              />
+              <span style={{ color: "var(--text-muted)", fontSize: 12 }}>
+                / {activeDoc.page_count}
+              </span>
+            </form>
+          )}
+        </div>
+
+        {/* Search */}
+        {activeDoc && (
+          <form className="search-box" onSubmit={handleSearch}>
+            <Search size={13} color="#94a0b4" />
+            <input
+              placeholder="Find text..."
+              value={searchQuery}
+              onChange={(e) => setSearchQuery(e.target.value)}
+            />
+            {searchQuery && (
+              <button
+                type="button"
+                className="tab-close"
+                onClick={() => {
+                  setSearchQuery("");
+                  setSearchMatches([]);
+                }}
+              >
+                <X size={12} />
+              </button>
+            )}
+          </form>
+        )}
+      </div>
+
+      {/* Main Content Area */}
+      {activeDoc ? (
+        <div className="workspace">
+          <ThumbnailSidebar
+            doc={activeDoc}
+            selectedPages={selectedPages}
+            activePage={activePage}
+            onSelectPage={handleSelectPage}
+            onJumpToPage={jumpToPage}
+            onReorder={handleReorder}
+            onAddBlank={handleAddBlank}
+            onMergeClick={() => mergeInputRef.current?.click()}
+            onExtractSelected={handleExtractSelected}
+            onRotateSelected={handleRotateSelected}
+            onDeleteSelected={handleDeleteSelected}
+          />
+
+          <main className="viewport">
+            {activeDoc.pages.map((page) => (
+              <PageCanvas
+                key={`${activeDoc.doc_id}-${page.index}`}
+                docId={activeDoc.doc_id}
+                version={activeDoc.version}
+                page={page}
+                zoom={zoom}
+                toolMode={toolMode}
+                searchRects={searchRectsByPage.get(page.index) ?? []}
+                onDocUpdated={updateDocInList}
+                onError={(msg) => showToast(msg, true)}
+                onVisible={handlePageVisible}
+                registerRef={registerPageRef}
+              />
+            ))}
+          </main>
+        </div>
+      ) : (
+        <div className="empty-state">
+          <div className="drop-card">
+            <h1>PDF Studio</h1>
+            <p>
+              Drop any PDF here (even 100+ pages) to merge, extract, reorder, edit text directly
+              like a document, and move or replace images — 100% local & private.
+            </p>
+            <div className="drop-actions">
+              <button className="btn primary" onClick={() => openInputRef.current?.click()}>
+                <FolderOpen size={15} /> Open PDF File
+              </button>
+              <button className="btn" onClick={handleCreateBlank}>
+                <FilePlus size={15} /> New Blank PDF
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* Status Bar */}
+      <footer className="status-bar">
+        <span>{TOOL_HINTS[toolMode]}</span>
+        <span>
+          {activeDoc
+            ? `${activeDoc.filename} • ${activeDoc.page_count} page(s) • ${formatBytes(
+                activeDoc.file_size
+              )} • v${activeDoc.version}`
+            : "Ready — PyMuPDF Native C Engine"}
+        </span>
+      </footer>
+
+      {toast && <div className={`toast ${toast.error ? "error" : ""}`}>{toast.msg}</div>}
+
+      <input
+        ref={openInputRef}
+        type="file"
+        accept="application/pdf,.pdf"
+        multiple
+        style={{ display: "none" }}
+        onChange={(e) => {
+          handleOpenFiles(e.target.files);
+          e.target.value = "";
+        }}
+      />
+      <input
+        ref={mergeInputRef}
+        type="file"
+        accept="application/pdf,.pdf"
+        style={{ display: "none" }}
+        onChange={handleMergeFile}
+      />
+    </div>
+  );
+};
