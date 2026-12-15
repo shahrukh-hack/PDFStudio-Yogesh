@@ -210,7 +210,7 @@ export const PageCanvas: React.FC<Props> = ({
       draftBbox: [...block.bbox],
       text: block.text,
       fontFamily: block.font_family,
-      fontSize: Math.max(6, Math.min(72, Math.round(block.size))),
+      fontSize: Math.max(6, Math.min(72, Number(block.size.toFixed(1)))),
       color: block.color || "#000000",
       bgColor: "transparent",
       bold: block.bold,
@@ -465,11 +465,12 @@ export const PageCanvas: React.FC<Props> = ({
               type="number"
               min={6}
               max={72}
+              step={0.5}
               value={textEditor.fontSize}
               onChange={(e) =>
                 setTextEditor({ ...textEditor, fontSize: Number(e.target.value) || 11 })
               }
-              style={{ width: 48 }}
+              style={{ width: 54 }}
               title="Font Size (pt)"
             />
 

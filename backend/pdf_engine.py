@@ -242,16 +242,16 @@ class DocumentSession:
                 graphics=fitz.PDF_REDACT_LINE_ART_NONE,
             )
 
-            # 2. Insert replacement text with automatic line wrapping / reflow
+            # 2. Insert replacement text at EXACT font size (never auto-shrinking)
             if new_text.strip():
                 target = fitz.Rect(new_bbox if new_bbox else old_bbox)
-                # Keep original width (or expand slightly if user typed a bit more on one line)
-                min_h = max(target.height, font_size * 1.45)
+                line_count = max(1, len(new_text.splitlines()))
+                min_h = max(target.height, font_size * 1.6 * line_count + 8.0)
                 target = fitz.Rect(
                     target.x0,
                     target.y0,
-                    min(page.rect.width - 4.0, max(target.x1, target.x0 + 24.0)),
-                    min(page.rect.height - 4.0, target.y0 + min_h + 4.0),
+                    min(page.rect.width - 4.0, max(target.x1, target.x0 + 36.0)),
+                    min(page.rect.height - 4.0, target.y0 + min_h),
                 )
                 self._insert_styled_html(
                     page=page,
@@ -320,14 +320,20 @@ class DocumentSession:
             f"body {{ margin: 0; padding: 0; font-family: {safe_family}; "
             f"font-size: {font_size}pt; color: {color_hex}; "
             f"font-weight: {weight}; font-style: {style}; "
-            f"text-align: {safe_align}; line-height: 1.25; }}"
+            f"text-align: {safe_align}; line-height: 1.2; }}"
         )
         html_doc = f"<div>{escaped_lines}</div>"
-        spare, _ = page.insert_htmlbox(rect, html_doc, css=css, scale_low=0.8)
+        # Use scale_low=1.0 so MuPDF NEVER silently shrinks the user's font size.
+        spare, _ = page.insert_htmlbox(rect, html_doc, css=css, scale_low=1.0)
         if spare < 0:
-            # Expand vertically if text was longer than original box
-            expanded = fitz.Rect(rect.x0, rect.y0, rect.x1, min(page.rect.height - 8, rect.y1 + 120))
-            page.insert_htmlbox(expanded, html_doc, css=css, scale_low=0.8)
+            # Expand box vertically/horizontally to fit at exact 100% font size
+            expanded = fitz.Rect(
+                rect.x0,
+                rect.y0,
+                min(page.rect.width - 4.0, max(rect.x1, rect.x0 + 200.0)),
+                min(page.rect.height - 4.0, rect.y1 + 160.0),
+            )
+            page.insert_htmlbox(expanded, html_doc, css=css, scale_low=1.0)
 
     def edit_image_object(
         self,

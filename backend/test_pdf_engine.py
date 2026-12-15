@@ -220,6 +220,11 @@ def test_invoice_column_split_and_transparent_redaction_preserves_lines():
     assert len(session.search("292.11")) == 1
     assert len(session.search("GST")) == 0
 
+    # Verify edited text kept exact 12.0pt font size (did NOT shrink)
+    elems_after = session.get_page_elements(0)
+    edited_price = next(b for b in elems_after["text_blocks"] if "292.11" in b["text"])
+    assert abs(edited_price["size"] - 12.0) < 0.2, f"Font shrank to {edited_price['size']}pt!"
+
     # 3. Verify the black horizontal border line at y=206 under x=300 was NOT erased
     png = session.render_page(0, dpi=72)
     im = Image.open(io.BytesIO(png)).convert("RGB")
