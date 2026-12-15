@@ -399,8 +399,18 @@ class DocumentSession:
             if action == "move_resize":
                 if xref > 0:
                     extracted = doc.extract_image(xref)
-                    if extracted and extracted.get("image"):
-                        extracted_bytes = extracted["image"]
+                    if extracted:
+                        smask = int(extracted.get("smask", 0) or 0)
+                        if smask > 0:
+                            # Re-attach PDF Soft Mask (alpha channel) so transparent signatures/logos never turn black
+                            base_pix = fitz.Pixmap(doc, xref)
+                            mask_pix = fitz.Pixmap(doc, smask)
+                            if base_pix.n - base_pix.alpha > 3:
+                                base_pix = fitz.Pixmap(fitz.csRGB, base_pix)
+                            rgba_pix = fitz.Pixmap(base_pix, mask_pix)
+                            extracted_bytes = rgba_pix.tobytes("png")
+                        elif extracted.get("image"):
+                            extracted_bytes = extracted["image"]
                 if not extracted_bytes:
                     # Fallback: clip existing region as high-res PNG
                     pix = page.get_pixmap(clip=fitz.Rect(old_bbox), matrix=fitz.Matrix(2, 2))

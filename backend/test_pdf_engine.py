@@ -300,4 +300,40 @@ def test_add_image_on_rotated_pages_all_angles():
         assert abs(bx0 - 100.0) < 3.0 and abs(by0 - 120.0) < 3.0, f"Misaligned overlay on {angle}°: {(bx0, by0)}"
 
 
+def test_move_transparent_signature_preserves_alpha_no_black_box():
+    # Create a transparent RGBA signature PNG (transparent background + blue ink stripe)
+    sig = Image.new("RGBA", (200, 80), (0, 0, 0, 0))
+    for x in range(40, 160):
+        for y in range(35, 45):
+            sig.putpixel((x, y), (20, 60, 200, 255))
+    buf = io.BytesIO()
+    sig.save(buf, format="PNG")
+    sig_bytes = buf.getvalue()
+
+    mgr = DocumentManager()
+    session = mgr.create_blank("sig_move.pdf")
+    session.add_image(page_index=0, bbox=[80.0, 100.0, 240.0, 164.0], image_bytes=sig_bytes)
+
+    elems = session.get_page_elements(0)
+    assert len(elems["images"]) == 1
+    img_obj = elems["images"][0]
+
+    # Move & resize the transparent signature
+    session.edit_image_object(
+        page_index=0,
+        action="move_resize",
+        xref=img_obj["xref"],
+        old_bbox=img_obj["bbox"],
+        new_bbox=[200.0, 220.0, 380.0, 290.0],
+    )
+
+    # Render page and verify background inside the moved signature box is WHITE (not black!)
+    rendered = Image.open(io.BytesIO(session.render_page(0, dpi=72))).convert("RGB")
+    corner_px = rendered.getpixel((205, 225))
+    assert corner_px[0] > 240 and corner_px[1] > 240 and corner_px[2] > 240, (
+        f"Transparent signature background turned dark: {corner_px}"
+    )
+
+
+
 
