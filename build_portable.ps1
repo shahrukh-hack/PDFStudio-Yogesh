@@ -45,10 +45,9 @@ Push-Location $Backend
     --hidden-import "uvicorn.lifespan" `
     --hidden-import "uvicorn.lifespan.on" `
     --hidden-import "multipart" `
+    --collect-all "rapidocr" `
     --exclude-module "pytest" `
     --exclude-module "httpx" `
-    --exclude-module "onnxruntime" `
-    --exclude-module "numpy" `
     --exclude-module "networkx" `
     desktop_launcher.py
 Pop-Location

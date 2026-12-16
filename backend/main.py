@@ -11,6 +11,12 @@ from fastapi.responses import Response
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
 
+from converters_ocr import (
+    convert_pdf_to_docx_bytes,
+    create_pdf_from_images_bytes,
+    export_pdf_tables_to_xlsx_bytes,
+    export_pdf_to_images_zip_bytes,
+)
 from pdf_engine import DocumentManager
 
 app = FastAPI(title="Yogesh's PDF Studio API", version="1.0.0")
@@ -74,6 +80,19 @@ class EditObjectRequest(BaseModel):
     xref: int = 0
     old_bbox: list[float] = Field(..., min_length=4, max_length=4)
     new_bbox: Optional[list[float]] = None
+
+
+class MarkupRequest(BaseModel):
+    kind: str  # "highlight" | "rect" | "line" | "arrow" | "draw"
+    color_hex: str = "#facc15"
+    stroke_width: float = 2.5
+    bbox: Optional[list[float]] = None
+    points: Optional[list[list[float]]] = None
+
+
+class OcrRequest(BaseModel):
+    pages: Optional[list[int]] = None
+    dpi: int = 180
 
 
 def _get_session(doc_id: str):
@@ -352,6 +371,101 @@ def download_pdf(doc_id: str, compress: bool = Query(False)):
         media_type="application/pdf",
         headers={"Content-Disposition": f'attachment; filename="{safe_name}"'},
     )
+
+
+@app.post("/api/docs/{doc_id}/pages/{page_index}/markup")
+def add_markup(doc_id: str, page_index: int, body: MarkupRequest):
+    session = _get_session(doc_id)
+    try:
+        return session.add_markup(
+            page_index=page_index,
+            kind=body.kind,
+            color_hex=body.color_hex,
+            stroke_width=body.stroke_width,
+            bbox=body.bbox,
+            points=body.points,
+        )
+    except Exception as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
+
+
+@app.post("/api/docs/{doc_id}/ocr")
+def ocr_document(doc_id: str, body: OcrRequest):
+    session = _get_session(doc_id)
+    try:
+        return session.apply_ocr(page_indices=body.pages, dpi=body.dpi)
+    except Exception as exc:
+        raise HTTPException(status_code=500, detail=f"OCR failed: {exc}")
+
+
+@app.get("/api/docs/{doc_id}/export/docx")
+def export_docx(doc_id: str):
+    session = _get_session(doc_id)
+    try:
+        docx_bytes = convert_pdf_to_docx_bytes(session.pdf_bytes)
+        stem = Path(session.filename).stem or "document"
+        return Response(
+            content=docx_bytes,
+            media_type="application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+            headers={"Content-Disposition": f'attachment; filename="{stem}.docx"'},
+        )
+    except Exception as exc:
+        raise HTTPException(status_code=500, detail=f"Word conversion failed: {exc}")
+
+
+@app.get("/api/docs/{doc_id}/export/xlsx")
+def export_xlsx(doc_id: str):
+    session = _get_session(doc_id)
+    try:
+        xlsx_bytes, tables_found = export_pdf_tables_to_xlsx_bytes(session.pdf_bytes)
+        stem = Path(session.filename).stem or "document"
+        return Response(
+            content=xlsx_bytes,
+            media_type="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+            headers={
+                "Content-Disposition": f'attachment; filename="{stem}_tables.xlsx"',
+                "X-Tables-Found": str(tables_found),
+            },
+        )
+    except Exception as exc:
+        raise HTTPException(status_code=500, detail=f"Excel export failed: {exc}")
+
+
+@app.get("/api/docs/{doc_id}/export/images")
+def export_images_zip(
+    doc_id: str,
+    fmt: str = Query("png"),
+    dpi: int = Query(150, ge=72, le=300),
+):
+    session = _get_session(doc_id)
+    try:
+        zip_bytes = export_pdf_to_images_zip_bytes(session.pdf_bytes, fmt=fmt, dpi=dpi)
+        stem = Path(session.filename).stem or "document"
+        return Response(
+            content=zip_bytes,
+            media_type="application/zip",
+            headers={"Content-Disposition": f'attachment; filename="{stem}_{fmt}.zip"'},
+        )
+    except Exception as exc:
+        raise HTTPException(status_code=500, detail=f"Image export failed: {exc}")
+
+
+@app.post("/api/docs/from-images")
+async def create_pdf_from_images(files: list[UploadFile] = File(...)):
+    if not files:
+        raise HTTPException(status_code=400, detail="No images uploaded")
+    items: list[tuple[str, bytes]] = []
+    for f in files:
+        raw = await f.read()
+        if raw:
+            items.append((f.filename or "image.png", raw))
+    try:
+        pdf_bytes = create_pdf_from_images_bytes(items)
+        first_stem = Path(items[0][0]).stem if items else "Images"
+        session = manager.open_document(f"{first_stem}_combined.pdf", pdf_bytes)
+        return session.get_info()
+    except Exception as exc:
+        raise HTTPException(status_code=400, detail=f"Images to PDF failed: {exc}")
 
 
 # Serve built frontend (supports both dev repo layout and PyInstaller frozen bundle)

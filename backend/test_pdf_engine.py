@@ -335,5 +335,91 @@ def test_move_transparent_signature_preserves_alpha_no_black_box():
     )
 
 
+def test_markup_highlight_draw_rect_arrow_and_undo():
+    mgr = DocumentManager()
+    session = mgr.create_blank("markup.pdf")
+
+    session.add_markup(0, kind="highlight", color_hex="#facc15", bbox=[50, 50, 250, 80])
+    session.add_markup(0, kind="rect", color_hex="#ef4444", stroke_width=3.0, bbox=[60, 100, 260, 200])
+    session.add_markup(0, kind="arrow", color_hex="#2563eb", stroke_width=2.5, bbox=[70, 240, 240, 300])
+    session.add_markup(0, kind="draw", color_hex="#10b981", stroke_width=3.0, points=[[80, 320], [120, 350], [180, 330]])
+
+    # Verify yellow highlight pixels actually rendered on the page
+    rendered = Image.open(io.BytesIO(session.render_page(0, dpi=72))).convert("RGB")
+    px = rendered.getpixel((120, 65))
+    assert px[0] > 230 and px[1] > 210 and px[2] < 210, f"Highlight did not render: {px}"
+
+    v_before = session.version
+    session.undo()
+    assert session.version == v_before + 1
+
+
+def test_conversions_docx_xlsx_images_and_images_to_pdf():
+    import zipfile
+    from openpyxl import load_workbook
+
+    client = TestClient(app)
+    pdf_bytes = _make_sample_pdf(num_pages=2)
+    up = client.post("/api/docs/upload", files={"file": ("report.pdf", pdf_bytes, "application/pdf")})
+    assert up.status_code == 200
+    doc_id = up.json()["doc_id"]
+
+    # 1. PDF -> Word (.docx)
+    r_docx = client.get(f"/api/docs/{doc_id}/export/docx")
+    assert r_docx.status_code == 200
+    assert r_docx.content.startswith(b"PK") and len(r_docx.content) > 1000
+
+    # 2. PDF -> Excel (.xlsx)
+    r_xlsx = client.get(f"/api/docs/{doc_id}/export/xlsx")
+    assert r_xlsx.status_code == 200
+    wb = load_workbook(io.BytesIO(r_xlsx.content))
+    assert len(wb.sheetnames) >= 1
+
+    # 3. PDF -> Images ZIP
+    r_zip = client.get(f"/api/docs/{doc_id}/export/images?fmt=png&dpi=96")
+    assert r_zip.status_code == 200
+    with zipfile.ZipFile(io.BytesIO(r_zip.content)) as zf:
+        assert "page_001.png" in zf.namelist()
+        assert "page_002.png" in zf.namelist()
+
+    # 4. Images -> Multi-page PDF
+    img1 = _make_png_bytes(color=(200, 40, 40), size=(200, 150))
+    img2 = _make_png_bytes(color=(40, 180, 40), size=(200, 150))
+    r_from = client.post(
+        "/api/docs/from-images",
+        files=[
+            ("files", ("one.png", img1, "image/png")),
+            ("files", ("two.png", img2, "image/png")),
+        ],
+    )
+    assert r_from.status_code == 200
+    assert r_from.json()["page_count"] == 2
+
+
+def test_offline_rapidocr_makes_scanned_pdf_searchable():
+    # Build a rasterized image-only "scanned" PDF (zero text layer!)
+    src = fitz.open()
+    sp = src.new_page(width=595, height=300)
+    sp.insert_text((60, 120), "INVOICE TOTAL 292.11", fontsize=28)
+    scan_png = sp.get_pixmap(matrix=fitz.Matrix(2, 2), alpha=False).tobytes("png")
+    src.close()
+
+    scanned_doc = fitz.open()
+    p = scanned_doc.new_page(width=595, height=300)
+    p.insert_image(p.rect, stream=scan_png)
+    scanned_bytes = scanned_doc.tobytes(deflate=True)
+    scanned_doc.close()
+
+    mgr = DocumentManager()
+    session = mgr.open_document("scanned_invoice.pdf", scanned_bytes)
+    assert len(session.search("INVOICE")) == 0  # confirms image-only scan
+
+    info = session.apply_ocr(page_indices=[0], dpi=180)
+    assert info["ocr_stats"]["pages_processed"] == 1
+    assert info["ocr_stats"]["lines_detected"] >= 1
+    assert len(session.search("INVOICE")) == 1
+
+
+
 
 

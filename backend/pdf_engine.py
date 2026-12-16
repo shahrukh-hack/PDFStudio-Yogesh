@@ -568,6 +568,82 @@ class DocumentSession:
         with self._open() as doc:
             return doc.tobytes(garbage=4, deflate=True, clean=True)
 
+    def add_markup(
+        self,
+        page_index: int,
+        kind: str,
+        color_hex: str = "#facc15",
+        stroke_width: float = 2.5,
+        bbox: list[float] | None = None,
+        points: list[list[float]] | None = None,
+    ) -> dict[str, Any]:
+        """Add visual markup (highlight, rect, line, arrow, freehand draw) directly onto a page."""
+        from converters_ocr import draw_arrow_on_shape
+
+        rgb = _hex_to_rgb_float(color_hex)
+        with self._open() as doc:
+            if page_index < 0 or page_index >= len(doc):
+                raise IndexError("Page index out of range")
+            page = doc[page_index]
+            rot = page.rotation % 360
+            derot = page.derotation_matrix if rot != 0 else None
+
+            def _pt(x: float, y: float) -> fitz.Point:
+                p = fitz.Point(x, y)
+                return p * derot if derot is not None else p
+
+            def _rect(b: list[float]) -> fitz.Rect:
+                r = fitz.Rect(b)
+                return r * derot if derot is not None else r
+
+            shape = page.new_shape()
+            if kind == "highlight" and bbox:
+                r = _rect(bbox)
+                shape.draw_rect(r)
+                shape.finish(color=None, fill=rgb, fill_opacity=0.36)
+            elif kind == "rect" and bbox:
+                r = _rect(bbox)
+                shape.draw_rect(r)
+                shape.finish(color=rgb, fill=None, width=max(0.75, stroke_width))
+            elif kind == "line" and bbox:
+                p0 = _pt(bbox[0], bbox[1])
+                p1 = _pt(bbox[2], bbox[3])
+                shape.draw_line(p0, p1)
+                shape.finish(color=rgb, width=max(0.75, stroke_width), lineCap=1)
+            elif kind == "arrow" and bbox:
+                p0 = _pt(bbox[0], bbox[1])
+                p1 = _pt(bbox[2], bbox[3])
+                draw_arrow_on_shape(shape, p0, p1, rgb, max(0.75, stroke_width))
+            elif kind == "draw" and points and len(points) >= 2:
+                pts = [_pt(p[0], p[1]) for p in points]
+                shape.draw_polyline(pts)
+                shape.finish(color=rgb, width=max(0.75, stroke_width), lineCap=1, lineJoin=1)
+            else:
+                raise ValueError(f"Invalid markup payload for kind={kind}")
+
+            shape.commit(overlay=True)
+            self._commit(doc)
+        return self.get_info()
+
+    def apply_ocr(
+        self,
+        page_indices: list[int] | None = None,
+        dpi: int = 180,
+    ) -> dict[str, Any]:
+        """Run offline RapidOCR and commit searchable/editable text layer (undoable via Ctrl+Z)."""
+        from converters_ocr import run_ocr_on_pdf_bytes
+
+        new_bytes, stats = run_ocr_on_pdf_bytes(self.pdf_bytes, page_indices=page_indices, dpi=dpi)
+        self.undo_stack.append(self.pdf_bytes)
+        if len(self.undo_stack) > MAX_UNDO_HISTORY:
+            self.undo_stack.pop(0)
+        self.redo_stack.clear()
+        self.pdf_bytes = new_bytes
+        self.version += 1
+        info = self.get_info()
+        info["ocr_stats"] = stats
+        return info
+
 
 class DocumentManager:
     def __init__(self) -> None:

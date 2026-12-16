@@ -228,3 +228,56 @@ export async function redoDoc(docId: string): Promise<DocInfo> {
   const res = await fetch(`${BASE}/docs/${docId}/redo`, { method: "POST" });
   return handleJson<DocInfo>(res);
 }
+
+export async function addMarkup(
+  docId: string,
+  pageIndex: number,
+  payload: {
+    kind: "highlight" | "rect" | "line" | "arrow" | "draw";
+    color_hex: string;
+    stroke_width: number;
+    bbox?: [number, number, number, number];
+    points?: [number, number][];
+  }
+): Promise<DocInfo> {
+  const res = await fetch(`${BASE}/docs/${docId}/pages/${pageIndex}/markup`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(payload),
+  });
+  return handleJson<DocInfo>(res);
+}
+
+export async function runOcr(
+  docId: string,
+  pages: number[] | null = null,
+  dpi = 180
+): Promise<DocInfo & { ocr_stats?: { pages_processed: number; lines_detected: number } }> {
+  const res = await fetch(`${BASE}/docs/${docId}/ocr`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ pages, dpi }),
+  });
+  return handleJson(res);
+}
+
+export function exportDocxUrl(docId: string): string {
+  return `${BASE}/docs/${docId}/export/docx`;
+}
+
+export function exportXlsxUrl(docId: string): string {
+  return `${BASE}/docs/${docId}/export/xlsx`;
+}
+
+export function exportImagesZipUrl(docId: string, fmt: "png" | "jpg" = "png", dpi = 150): string {
+  return `${BASE}/docs/${docId}/export/images?fmt=${fmt}&dpi=${dpi}`;
+}
+
+export async function createPdfFromImages(files: File[]): Promise<DocInfo> {
+  const fd = new FormData();
+  for (const f of files) {
+    fd.append("files", f);
+  }
+  const res = await fetch(`${BASE}/docs/from-images`, { method: "POST", body: fd });
+  return handleJson<DocInfo>(res);
+}

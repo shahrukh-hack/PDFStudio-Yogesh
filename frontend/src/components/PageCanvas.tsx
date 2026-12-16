@@ -2,6 +2,7 @@ import React, { useCallback, useEffect, useRef, useState } from "react";
 import { GripVertical, ImagePlus, Trash2, X } from "lucide-react";
 import {
   addImageObject,
+  addMarkup,
   addTextBox,
   editObject,
   editTextBlock,
@@ -24,6 +25,8 @@ interface Props {
   page: PageMeta;
   zoom: number;
   toolMode: ToolMode;
+  markupColor: string;
+  markupWidth: number;
   pendingSignature: File | null;
   searchRects: [number, number, number, number][];
   onDocUpdated: (info: DocInfo, toastMsg?: string) => void;
@@ -63,6 +66,8 @@ export const PageCanvas: React.FC<Props> = ({
   page,
   zoom,
   toolMode,
+  markupColor,
+  markupWidth,
   pendingSignature,
   searchRects,
   onDocUpdated,
@@ -86,6 +91,22 @@ export const PageCanvas: React.FC<Props> = ({
     obj: ImageObject;
     draftBbox: [number, number, number, number];
   } | null>(null);
+
+  const [markupDraft, setMarkupDraft] = useState<{
+    kind: "highlight" | "rect" | "line" | "arrow" | "draw";
+    start: [number, number];
+    end: [number, number];
+    points: [number, number][];
+  } | null>(null);
+  const markupDraftRef = useRef(markupDraft);
+  markupDraftRef.current = markupDraft;
+
+  const isMarkupTool =
+    toolMode === "highlight" ||
+    toolMode === "draw" ||
+    toolMode === "rect" ||
+    toolMode === "arrow" ||
+    toolMode === "line";
 
   // Refs to latest states for auto-apply on mouseup / outside click
   const selectedObjRef = useRef(selectedObj);
@@ -451,6 +472,80 @@ export const PageCanvas: React.FC<Props> = ({
     }
   };
 
+  const handleMarkupMouseDown = (e: React.MouseEvent<HTMLDivElement>) => {
+    if (!isMarkupTool || !containerRef.current || e.button !== 0) return;
+    const rect = containerRef.current.getBoundingClientRect();
+    const xPt = Math.max(0, Math.min(page.width, (e.clientX - rect.left) / scale));
+    const yPt = Math.max(0, Math.min(page.height, (e.clientY - rect.top) / scale));
+    setMarkupDraft({
+      kind: toolMode as "highlight" | "rect" | "line" | "arrow" | "draw",
+      start: [xPt, yPt],
+      end: [xPt, yPt],
+      points: [[xPt, yPt]],
+    });
+  };
+
+  useEffect(() => {
+    if (!markupDraft) return;
+    const onMove = (e: MouseEvent) => {
+      if (!containerRef.current) return;
+      const rect = containerRef.current.getBoundingClientRect();
+      const xPt = Math.max(0, Math.min(page.width, (e.clientX - rect.left) / scale));
+      const yPt = Math.max(0, Math.min(page.height, (e.clientY - rect.top) / scale));
+      setMarkupDraft((prev) => {
+        if (!prev) return null;
+        if (prev.kind === "draw") {
+          const last = prev.points[prev.points.length - 1];
+          if (Math.hypot(xPt - last[0], yPt - last[1]) < 1.5) return prev;
+          return { ...prev, end: [xPt, yPt], points: [...prev.points, [xPt, yPt]] };
+        }
+        return { ...prev, end: [xPt, yPt] };
+      });
+    };
+
+    const onUp = async () => {
+      const draft = markupDraftRef.current;
+      setMarkupDraft(null);
+      if (!draft) return;
+      const dx = Math.abs(draft.end[0] - draft.start[0]);
+      const dy = Math.abs(draft.end[1] - draft.start[1]);
+      if (draft.kind === "draw" && draft.points.length < 2) return;
+      if (draft.kind !== "draw" && dx < 3 && dy < 3) return;
+
+      setSaving(true);
+      try {
+        const bbox: [number, number, number, number] =
+          draft.kind === "line" || draft.kind === "arrow"
+            ? [draft.start[0], draft.start[1], draft.end[0], draft.end[1]]
+            : [
+                Math.min(draft.start[0], draft.end[0]),
+                Math.min(draft.start[1], draft.end[1]),
+                Math.max(draft.start[0], draft.end[0]),
+                Math.max(draft.start[1], draft.end[1]),
+              ];
+        const updated = await addMarkup(docId, page.index, {
+          kind: draft.kind,
+          color_hex: markupColor,
+          stroke_width: markupWidth,
+          bbox: draft.kind === "draw" ? undefined : bbox,
+          points: draft.kind === "draw" ? draft.points : undefined,
+        });
+        onDocUpdated(updated);
+      } catch (err) {
+        onError((err as Error).message);
+      } finally {
+        setSaving(false);
+      }
+    };
+
+    window.addEventListener("mousemove", onMove);
+    window.addEventListener("mouseup", onUp);
+    return () => {
+      window.removeEventListener("mousemove", onMove);
+      window.removeEventListener("mouseup", onUp);
+    };
+  }, [markupDraft !== null, docId, page.index, page.width, page.height, scale, markupColor, markupWidth, onDocUpdated, onError]);
+
   const boxStyle = (bbox: [number, number, number, number]): React.CSSProperties => ({
     left: `${bbox[0] * scale}px`,
     top: `${bbox[1] * scale}px`,
@@ -469,13 +564,14 @@ export const PageCanvas: React.FC<Props> = ({
         width: `${displayWidth}px`,
         height: `${displayHeight}px`,
         cursor:
-          toolMode === "add-text" || toolMode === "sign"
+          toolMode === "add-text" || toolMode === "sign" || isMarkupTool
             ? "crosshair"
             : toolMode === "add-image"
             ? "copy"
             : "default",
       }}
       onClick={handlePageClick}
+      onMouseDown={handleMarkupMouseDown}
     >
       <div className="page-badge">{page.index + 1}</div>
 
@@ -500,6 +596,58 @@ export const PageCanvas: React.FC<Props> = ({
         >
           Page {page.index + 1}
         </div>
+      )}
+
+      {/* Live SVG preview while drawing highlight / pen / rect / arrow / line */}
+      {markupDraft && (
+        <svg
+          className="markup-preview-svg"
+          width={displayWidth}
+          height={displayHeight}
+        >
+          {markupDraft.kind === "highlight" && (
+            <rect
+              x={Math.min(markupDraft.start[0], markupDraft.end[0]) * scale}
+              y={Math.min(markupDraft.start[1], markupDraft.end[1]) * scale}
+              width={Math.abs(markupDraft.end[0] - markupDraft.start[0]) * scale}
+              height={Math.abs(markupDraft.end[1] - markupDraft.start[1]) * scale}
+              fill={markupColor}
+              fillOpacity={0.38}
+            />
+          )}
+          {markupDraft.kind === "rect" && (
+            <rect
+              x={Math.min(markupDraft.start[0], markupDraft.end[0]) * scale}
+              y={Math.min(markupDraft.start[1], markupDraft.end[1]) * scale}
+              width={Math.abs(markupDraft.end[0] - markupDraft.start[0]) * scale}
+              height={Math.abs(markupDraft.end[1] - markupDraft.start[1]) * scale}
+              fill="none"
+              stroke={markupColor}
+              strokeWidth={markupWidth * scale}
+            />
+          )}
+          {(markupDraft.kind === "line" || markupDraft.kind === "arrow") && (
+            <line
+              x1={markupDraft.start[0] * scale}
+              y1={markupDraft.start[1] * scale}
+              x2={markupDraft.end[0] * scale}
+              y2={markupDraft.end[1] * scale}
+              stroke={markupColor}
+              strokeWidth={markupWidth * scale}
+              strokeLinecap="round"
+            />
+          )}
+          {markupDraft.kind === "draw" && (
+            <polyline
+              fill="none"
+              stroke={markupColor}
+              strokeWidth={markupWidth * scale}
+              strokeLinecap="round"
+              strokeLinejoin="round"
+              points={markupDraft.points.map((p) => `${p[0] * scale},${p[1] * scale}`).join(" ")}
+            />
+          )}
+        </svg>
       )}
 
       {/* Search highlights */}

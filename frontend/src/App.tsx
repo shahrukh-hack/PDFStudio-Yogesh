@@ -1,19 +1,25 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
+  ArrowUpRight,
   BoxSelect,
   Download,
   FilePlus,
   FileUp,
   FolderOpen,
   Hand,
+  Highlighter,
   ImagePlus,
   Minimize2,
+  Pencil,
   PenTool,
   Plus,
   Redo2,
+  RefreshCw,
   RotateCw,
+  ScanText,
   Scissors,
   Search,
+  Square,
   Trash2,
   Type,
   Undo2,
@@ -36,7 +42,9 @@ import {
   undoDoc,
   uploadPdf,
 } from "./api";
+import { ConvertModal } from "./components/ConvertModal";
 import { ExtractModal } from "./components/ExtractModal";
+import { OcrModal } from "./components/OcrModal";
 import { PageCanvas } from "./components/PageCanvas";
 import { SignatureModal } from "./components/SignatureModal";
 import { ThumbnailSidebar } from "./components/ThumbnailSidebar";
@@ -55,6 +63,11 @@ const TOOL_HINTS: Record<ToolMode, string> = {
   "edit-object": "Click any image or signature — drag/resize auto-saves on release, Delete key removes.",
   "add-image": "Click anywhere on a page to insert an image or logo.",
   sign: "Click anywhere on a page to stamp your signature (then drag or resize anytime).",
+  highlight: "Drag over text or areas to highlight — auto-saves on release (Ctrl+Z to undo).",
+  draw: "Click and drag to draw freehand — auto-saves on release (Ctrl+Z to undo).",
+  rect: "Click and drag to draw a rectangle — auto-saves on release (Ctrl+Z to undo).",
+  arrow: "Click and drag to draw an arrow — auto-saves on release (Ctrl+Z to undo).",
+  line: "Click and drag to draw a straight line — auto-saves on release (Ctrl+Z to undo).",
 };
 
 export const App: React.FC = () => {
@@ -72,7 +85,18 @@ export const App: React.FC = () => {
   const [toast, setToast] = useState<{ msg: string; error?: boolean } | null>(null);
   const [showSignModal, setShowSignModal] = useState(false);
   const [showExtractModal, setShowExtractModal] = useState(false);
+  const [showOcrModal, setShowOcrModal] = useState(false);
+  const [showConvertModal, setShowConvertModal] = useState(false);
   const [pendingSignature, setPendingSignature] = useState<File | null>(null);
+  const [markupColor, setMarkupColor] = useState<string>("#facc15");
+  const [markupWidth, setMarkupWidth] = useState<number>(2.5);
+
+  const isMarkupMode =
+    toolMode === "highlight" ||
+    toolMode === "draw" ||
+    toolMode === "rect" ||
+    toolMode === "arrow" ||
+    toolMode === "line";
 
   const openInputRef = useRef<HTMLInputElement | null>(null);
   const mergeInputRef = useRef<HTMLInputElement | null>(null);
@@ -510,6 +534,85 @@ export const App: React.FC = () => {
           <div className="ribbon-label">Edit &amp; Sign</div>
         </div>
 
+        {/* Markup Group */}
+        <div className="ribbon-section">
+          <div className="ribbon-controls">
+            <button
+              className={`btn-pro ${toolMode === "highlight" ? "active" : ""}`}
+              disabled={!activeDoc}
+              onClick={() => {
+                setMarkupColor("#facc15");
+                setToolMode("highlight");
+              }}
+              title="Highlight text or areas"
+            >
+              <Highlighter size={17} />
+              <span>Highlight</span>
+            </button>
+            <button
+              className={`btn-pro ${toolMode === "draw" ? "active" : ""}`}
+              disabled={!activeDoc}
+              onClick={() => {
+                if (markupColor === "#facc15") setMarkupColor("#ef4444");
+                setToolMode("draw");
+              }}
+              title="Freehand pen draw"
+            >
+              <Pencil size={17} />
+              <span>Draw</span>
+            </button>
+            <button
+              className={`btn-pro ${toolMode === "rect" ? "active" : ""}`}
+              disabled={!activeDoc}
+              onClick={() => {
+                if (markupColor === "#facc15") setMarkupColor("#ef4444");
+                setToolMode("rect");
+              }}
+              title="Draw rectangle box"
+            >
+              <Square size={17} />
+              <span>Box</span>
+            </button>
+            <button
+              className={`btn-pro ${toolMode === "arrow" ? "active" : ""}`}
+              disabled={!activeDoc}
+              onClick={() => {
+                if (markupColor === "#facc15") setMarkupColor("#ef4444");
+                setToolMode("arrow");
+              }}
+              title="Draw arrow callout"
+            >
+              <ArrowUpRight size={17} />
+              <span>Arrow</span>
+            </button>
+          </div>
+          <div className="ribbon-label">Markup</div>
+        </div>
+
+        {/* OCR & Convert Group */}
+        <div className="ribbon-section">
+          <div className="ribbon-controls">
+            <button
+              className="btn-pro"
+              disabled={!activeDoc}
+              onClick={() => setShowOcrModal(true)}
+              title="Offline AI OCR (RapidOCR) — make scanned PDFs searchable & editable"
+            >
+              <ScanText size={17} color="#38bdf8" />
+              <span>OCR</span>
+            </button>
+            <button
+              className="btn-pro"
+              onClick={() => setShowConvertModal(true)}
+              title="Convert PDF to Word, Excel, PNG/JPG, or Images to PDF"
+            >
+              <RefreshCw size={17} color="#34d399" />
+              <span>Convert</span>
+            </button>
+          </div>
+          <div className="ribbon-label">AI &amp; Convert</div>
+        </div>
+
         {/* Page Actions Group */}
         <div className="ribbon-section">
           <div className="ribbon-controls">
@@ -628,6 +731,39 @@ export const App: React.FC = () => {
         </div>
       </div>
 
+      {/* Contextual Markup Style Bar */}
+      {activeDoc && isMarkupMode && (
+        <div className="markup-subbar">
+          <span style={{ fontSize: 11.5, color: "var(--text-muted)", fontWeight: 600 }}>
+            Markup Style:
+          </span>
+          {["#facc15", "#ef4444", "#2563eb", "#10b981", "#f472b6", "#0f172a"].map((c) => (
+            <button
+              key={c}
+              className={`color-swatch ${markupColor === c ? "selected" : ""}`}
+              style={{ background: c }}
+              onClick={() => setMarkupColor(c)}
+              title={c}
+            />
+          ))}
+          {toolMode !== "highlight" && (
+            <label style={{ display: "flex", alignItems: "center", gap: 6, marginLeft: 10, fontSize: 11.5, color: "var(--text-muted)" }}>
+              Width:
+              <input
+                type="range"
+                min={1}
+                max={8}
+                step={0.5}
+                value={markupWidth}
+                onChange={(e) => setMarkupWidth(Number(e.target.value))}
+                style={{ width: 80 }}
+              />
+              <span>{markupWidth}pt</span>
+            </label>
+          )}
+        </div>
+      )}
+
       {/* Main Content Area */}
       {activeDoc ? (
         <div className="workspace">
@@ -654,6 +790,8 @@ export const App: React.FC = () => {
                 page={page}
                 zoom={zoom}
                 toolMode={toolMode}
+                markupColor={markupColor}
+                markupWidth={markupWidth}
                 pendingSignature={pendingSignature}
                 searchRects={searchRectsByPage.get(page.index) ?? []}
                 onDocUpdated={updateDocInList}
@@ -683,10 +821,11 @@ export const App: React.FC = () => {
               </button>
             </div>
             <div className="feature-pills">
+              <span>Offline AI OCR</span>
+              <span>PDF → Word &amp; Excel</span>
               <span>Direct Text Edit</span>
-              <span>Drag &amp; Resize Objects</span>
+              <span>Highlight &amp; Draw</span>
               <span>Digital Sign Pad</span>
-              <span>Custom Range Extract</span>
               <span>100+ Page Engine</span>
             </div>
           </div>
@@ -729,6 +868,33 @@ export const App: React.FC = () => {
           activePage={activePage}
           onExtract={handleExtractPagesList}
           onClose={() => setShowExtractModal(false)}
+        />
+      )}
+
+      {showOcrModal && activeDoc && (
+        <OcrModal
+          doc={activeDoc}
+          activePage={activePage}
+          onDocUpdated={updateDocInList}
+          onError={(msg) => showToast(msg, true)}
+          onClose={() => setShowOcrModal(false)}
+        />
+      )}
+
+      {showConvertModal && (
+        <ConvertModal
+          doc={activeDoc}
+          onNewDocOpened={(info, msg) => {
+            setDocs((prev) => [...prev, info]);
+            setActiveDocId(info.doc_id);
+            setSelectedPages(new Set([0]));
+            setActivePage(0);
+            setJumpInput("1");
+            setSearchMatches([]);
+            showToast(msg);
+          }}
+          onError={(msg) => showToast(msg, true)}
+          onClose={() => setShowConvertModal(false)}
         />
       )}
 
