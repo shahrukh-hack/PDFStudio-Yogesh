@@ -419,6 +419,15 @@ def test_offline_rapidocr_makes_scanned_pdf_searchable():
     assert info["ocr_stats"]["lines_detected"] >= 1
     assert len(session.search("INVOICE")) == 1
 
+    # Converting an OCR'd scanned PDF to Word (.docx) must produce REAL editable text!
+    from docx import Document as DocxDocument
+    from converters_ocr import convert_pdf_to_docx_bytes
+
+    docx_bytes = convert_pdf_to_docx_bytes(session.pdf_bytes)
+    wd = DocxDocument(io.BytesIO(docx_bytes))
+    all_word_text = "\n".join(p.text for p in wd.paragraphs)
+    assert "INVOICE" in all_word_text.upper(), f"Scanned PDF -> DOCX had no editable text: {all_word_text!r}"
+
 
 
 

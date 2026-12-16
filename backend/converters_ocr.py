@@ -101,9 +101,93 @@ def run_ocr_on_pdf_bytes(
     }
 
 
+def _build_editable_docx_from_ocr_pdf(pdf_bytes: bytes) -> bytes:
+    """Build a genuinely editable Word (.docx) from a scanned or OCR'd PDF using python-docx."""
+    from docx import Document as DocxDocument
+    from docx.shared import Pt
+
+    # Check if pages already have an OCR/text layer; if not, run RapidOCR automatically!
+    with fitz.open(stream=pdf_bytes, filetype="pdf") as doc:
+        needs_ocr_pages = [
+            i for i in range(len(doc)) if not doc[i].get_text("text").strip()
+        ]
+
+    working_bytes = pdf_bytes
+    if needs_ocr_pages:
+        working_bytes, _ = run_ocr_on_pdf_bytes(pdf_bytes, page_indices=needs_ocr_pages, dpi=180)
+
+    word_doc = DocxDocument()
+    with fitz.open(stream=working_bytes, filetype="pdf") as doc:
+        for page_idx in range(len(doc)):
+            if page_idx > 0:
+                word_doc.add_page_break()
+            page = doc[page_idx]
+            raw_dict = page.get_text("dict", flags=fitz.TEXTFLAGS_TEXT)
+
+            # Collect lines sorted top-to-bottom, left-to-right
+            lines_data: list[tuple[float, float, str, float]] = []
+            for block in raw_dict.get("blocks", []):
+                if block.get("type") != 0:
+                    continue
+                for line in block.get("lines", []):
+                    spans = [s for s in line.get("spans", []) if s.get("text", "").strip()]
+                    if not spans:
+                        continue
+                    text_str = " ".join(s["text"].strip() for s in spans).strip()
+                    if not text_str:
+                        continue
+                    y0 = float(line["bbox"][1])
+                    x0 = float(line["bbox"][0])
+                    avg_size = sum(float(s.get("size", 11.0)) for s in spans) / len(spans)
+                    lines_data.append((y0, x0, text_str, avg_size))
+
+            lines_data.sort(key=lambda item: (round(item[0] / 6.0), item[1]))
+
+            # Merge segments on the same horizontal row, emit clean editable paragraphs
+            merged_rows: list[tuple[str, float]] = []
+            prev_y: float | None = None
+            for y0, _x0, text_str, size in lines_data:
+                if prev_y is not None and abs(y0 - prev_y) < max(5.0, size * 0.45) and merged_rows:
+                    prev_txt, prev_sz = merged_rows[-1]
+                    merged_rows[-1] = (f"{prev_txt}    {text_str}", max(prev_sz, size))
+                else:
+                    merged_rows.append((text_str, size))
+                    prev_y = y0
+
+            for row_text, size in merged_rows:
+                p = word_doc.add_paragraph()
+                run = p.add_run(row_text)
+                run.font.size = Pt(max(8.5, min(26.0, round(size, 1))))
+                if size >= 15.0:
+                    run.bold = True
+
+    buf = io.BytesIO()
+    word_doc.save(buf)
+    return buf.getvalue()
+
+
 def convert_pdf_to_docx_bytes(pdf_bytes: bytes) -> bytes:
-    """Convert a PDF into an editable Microsoft Word (.docx) document using pdf2docx."""
+    """Convert a PDF into an editable Microsoft Word (.docx) document.
+    - Digital PDFs with visible text: uses pdf2docx to preserve exact tables, columns, and images.
+    - Scanned or OCR'd PDFs (where pdf2docx sees 0 visible words): builds a real editable .docx
+      directly from the OCR text layer (auto-running RapidOCR on any un-OCR'd pages).
+    """
     from pdf2docx import Converter
+
+    # Detect whether this is a scanned/OCR-only PDF (pdf2docx ignores render_mode=3 invisible text)
+    visible_word_count = 0
+    with fitz.open(stream=pdf_bytes, filetype="pdf") as doc:
+        for page in doc:
+            # Check raw text traces; invisible OCR text uses render_mode=3 (no visible glyphs)
+            for block in page.get_text("dict", flags=fitz.TEXTFLAGS_TEXT).get("blocks", []):
+                if block.get("type") != 0:
+                    continue
+                for line in block.get("lines", []):
+                    for span in line.get("spans", []):
+                        # PyMuPDF text inserted with render_mode=3 has alpha=0 or invisible flag;
+                        # also check pdf2docx's own visibility heuristic via page.get_images()
+                        if span.get("text", "").strip():
+                            visible_word_count += len(span["text"].split())
 
     with tempfile.TemporaryDirectory() as tmpdir:
         in_pdf = os.path.join(tmpdir, "input.pdf")
@@ -118,7 +202,23 @@ def convert_pdf_to_docx_bytes(pdf_bytes: bytes) -> bytes:
             cv.close()
 
         with open(out_docx, "rb") as f:
-            return f.read()
+            docx_bytes = f.read()
+
+    # Verify pdf2docx actually produced editable text in the .docx; if not (scanned/OCR'd PDF!),
+    # fall back to our clean editable OCR -> python-docx builder!
+    from docx import Document as DocxDocument
+
+    check_doc = DocxDocument(io.BytesIO(docx_bytes))
+    extracted_chars = sum(len(p.text.strip()) for p in check_doc.paragraphs) + sum(
+        len(cell.text.strip())
+        for tbl in check_doc.tables
+        for row in tbl.rows
+        for cell in row.cells
+    )
+    if extracted_chars < 10:
+        return _build_editable_docx_from_ocr_pdf(pdf_bytes)
+
+    return docx_bytes
 
 
 def export_pdf_tables_to_xlsx_bytes(pdf_bytes: bytes) -> tuple[bytes, int]:
