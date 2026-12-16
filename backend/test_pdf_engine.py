@@ -425,8 +425,60 @@ def test_offline_rapidocr_makes_scanned_pdf_searchable():
 
     docx_bytes = convert_pdf_to_docx_bytes(session.pdf_bytes)
     wd = DocxDocument(io.BytesIO(docx_bytes))
-    all_word_text = "\n".join(p.text for p in wd.paragraphs)
+    all_word_text = "\n".join(p.text for p in wd.paragraphs) + "\n" + "\n".join(
+        cell.text for tbl in wd.tables for row in tbl.rows for cell in row.cells
+    )
     assert "INVOICE" in all_word_text.upper(), f"Scanned PDF -> DOCX had no editable text: {all_word_text!r}"
+
+
+def test_scanned_invoice_layout_reconstruction_to_word():
+    """Verify scanned PDF with logo, colored banner, table lines & colored text reconstructs into editable DOCX."""
+    from docx import Document as DocxDocument
+    from converters_ocr import convert_pdf_to_docx_bytes
+
+    src = fitz.open()
+    p = src.new_page(width=595, height=420)
+    # Multi-color gradient logo box (rich graphic, not uniform)
+    logo = Image.new("RGB", (80, 50), (30, 100, 220))
+    for x in range(40, 80):
+        for y in range(50):
+            logo.putpixel((x, y), (240, 180, 20))
+    lbuf = io.BytesIO()
+    logo.save(lbuf, format="PNG")
+    p.insert_image(fitz.Rect(40, 30, 120, 80), stream=lbuf.getvalue())
+
+    # Colored header banner + white text
+    p.draw_rect(fitz.Rect(140, 35, 550, 75), color=None, fill=(0.12, 0.25, 0.55))
+    p.insert_text((160, 62), "TAX INVOICE", fontsize=20, color=(1, 1, 1))
+
+    # Table divider lines + colored total
+    p.draw_line(fitz.Point(40, 130), fitz.Point(550, 130), color=(0, 0, 0), width=1.5)
+    p.insert_text((50, 155), "Subtotal", fontsize=14, color=(0, 0, 0))
+    p.insert_text((420, 155), "$278.16", fontsize=14, color=(0, 0, 0))
+    p.draw_line(fitz.Point(40, 175), fitz.Point(550, 175), color=(0, 0, 0), width=1.5)
+    p.insert_text((50, 205), "Total", fontsize=15, color=(0.8, 0.1, 0.1))
+    p.insert_text((420, 205), "$292.11", fontsize=15, color=(0.8, 0.1, 0.1))
+    p.draw_line(fitz.Point(40, 225), fitz.Point(550, 225), color=(0, 0, 0), width=1.5)
+
+    scan_png = p.get_pixmap(matrix=fitz.Matrix(2.5, 2.5), alpha=False).tobytes("png")
+    src.close()
+
+    scanned = fitz.open()
+    sp = scanned.new_page(width=595, height=420)
+    sp.insert_image(sp.rect, stream=scan_png)
+    scanned_bytes = scanned.tobytes(deflate=True)
+    scanned.close()
+
+    docx_bytes = convert_pdf_to_docx_bytes(scanned_bytes)
+    wd = DocxDocument(io.BytesIO(docx_bytes))
+    all_text = "\n".join(par.text for par in wd.paragraphs) + "\n" + "\n".join(
+        cell.text for tbl in wd.tables for row in tbl.rows for cell in row.cells
+    )
+    assert "INVOICE" in all_text.upper()
+    assert "292.11" in all_text
+    # Logo or graphic must be preserved in the DOCX (inline shapes or tables)
+    assert len(wd.inline_shapes) >= 1 or len(wd.tables) >= 1, "Expected logo/table layout in DOCX!"
+
 
 
 
